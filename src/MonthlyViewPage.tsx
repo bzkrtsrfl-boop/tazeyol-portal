@@ -158,15 +158,15 @@ export default function MonthlyViewPage({ invoices, cleanNumber, formatDateTR }:
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-5 border-b border-slate-100 gap-4">
         <div>
-          <h3 className="font-bold text-lg text-slate-900">Aylık görünüm</h3>
+          <h3 className="font-bold text-lg text-slate-900">Aylık görünüm · bitmiş ay</h3>
           <p className="text-xs text-slate-500 mt-0.5 max-w-2xl">
-            Yalnız bu menü. Satışlar, taşeron ve kasa/kart {model.prevLabel} üzerinden.
-            Personel yalnız burada: {model.prevLabel} maaşları + {model.currentLabel} ilk haftası (1–7), Ekim hakedişi fatura primiyle kapanır.
+            Kasa değil. {model.prevLabel} satış faturaları eksi o ayın taşeron / personel / kasa-kart gideri.
+            Personel: {model.prevLabel} maaş + {model.currentLabel} 1–7. Bu ayın kasası Gelir Gider menüsünde.
           </p>
         </div>
         <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
           <Calendar className="w-4 h-4 text-[#009fe3]" />
-          Mevcut ay
+          Takvim ayı (bitmiş ayı gösterir)
           <select
             value={ym}
             onChange={e => setYm(e.target.value)}

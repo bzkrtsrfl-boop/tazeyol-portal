@@ -146,7 +146,10 @@ const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   opening_balance: 'Kasa açılış / dengeleme',
   bank_commission: 'Banka masrafı & komisyon',
   supplier_advance: 'Tedarikçi avansı',
-  employee_advance_paid: 'Personel avansı'
+  employee_advance_paid: 'Personel avansı',
+  subcontractor_invoice: 'Alt yüklenici hakediş',
+  subcontractor_paid_outflow: 'Taşeron kasa ödemesi',
+  salary_payroll: 'Maaş / bordro'
 };
 
 function normalizeExpenseCategory(cat: string) {
@@ -161,6 +164,14 @@ function normalizeExpenseCategory(cat: string) {
 function expenseCategoryLabel(cat: string) {
   const n = normalizeExpenseCategory(cat) || cat;
   return EXPENSE_CATEGORY_LABELS[n] || 'Gider';
+}
+
+function incomeReportGiderKey(inv: any) {
+  const n = normalizeExpenseCategory(inv?.category);
+  if (n && n !== 'opening_balance') return n;
+  const c = String(inv?.category || '').trim();
+  if (c && EXPENSE_CATEGORY_LABELS[c]) return c;
+  return c || 'general_expense';
 }
 
 function normalizeGiderTitle(no: string) {
@@ -644,11 +655,11 @@ function incomeReportPdfMarkup(opts: {
     </div>
     <div style="display:flex;gap:12px;margin:18px 0 16px">
       <div style="flex:1;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:12px 14px">
-        <div style="font-size:10px;font-weight:800;color:#065f46">GİRDİ</div>
+        <div style="font-size:10px;font-weight:800;color:#065f46">KASAYA GİREN</div>
         <div style="font-size:22px;font-weight:900;color:#059669">${escHtml(money(opts.girdi))}</div>
       </div>
       <div style="flex:1;background:#fff1f2;border:1px solid #fecdd3;border-radius:12px;padding:12px 14px">
-        <div style="font-size:10px;font-weight:800;color:#9f1239">ÇIKTI</div>
+        <div style="font-size:10px;font-weight:800;color:#9f1239">KASADAN ÇIKAN</div>
         <div style="font-size:22px;font-weight:900;color:#e11d48">${escHtml(money(opts.cikti))}</div>
       </div>
       <div style="flex:1;background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:12px 14px">
@@ -661,7 +672,7 @@ function incomeReportPdfMarkup(opts: {
     <div style="font-size:12px;font-weight:800;margin:16px 0 6px">Giderler</div>
     <table style="width:100%;border-collapse:collapse">${rowHtml(opts.outLines, '#e11d48')}</table>
     <div style="margin-top:22px;font-size:9px;color:#94a3b8;line-height:1.45">
-      ${escHtml(co.legalName)} · Ana sayfa Girdi−Çıktı ile aynı kasa motoru. Excel/EA tahsilat kopyası yok.
+      ${escHtml(co.legalName)} · Bu rapor kasa hareketidir (ana sayfa nakit şeridi). Bitmiş ay faturası Aylık görünümde.
     </div>
   </div>`;
 }
@@ -1520,6 +1531,36 @@ export default function App() {
       return;
     }
     setDbRentalSettlements(prev => prev.map((r: any) => r.id === rentalEditRow.id ? { ...r, ...payload } : r));
+    const unit = payload.fuel_unit_price;
+    const ym = String(rentalEditRow.year_month || rentalSettlementMonth || '');
+    const grp = rentalRowGroup(rentalEditRow) || rentalWorkGroup;
+    if (isAdmin && unit != null && Number(unit) > 0 && ym && grp) {
+      const peers = (dbRentalSettlements || []).filter((r: any) =>
+        r.id !== rentalEditRow.id &&
+        String(r.year_month || '') === ym &&
+        rentalRowGroup(r) === grp &&
+        !rentalRowLockedForUser(r, currentUserRole)
+      );
+      if (peers.length && window.confirm(
+        [
+          `Bu plakaya yakıt birim ${Number(unit).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ kaydedildi.`,
+          '',
+          `Aynı bedel ${rentalGroupLabel} · ${yearMonthTrLabel(ym)} içindeki diğer ${peers.length} araca da yazılsın mı?`,
+          '',
+          'Tamam = evet, listedeki hepsine yaz',
+          'İptal = hayır, yalnız bu plaka kalsın',
+          grp === 'magazalar' ? '\nİller farklı fiyatlıysa İptal deyip satır satır girin.' : ''
+        ].filter(Boolean).join('\n')
+      )) {
+        const ids = peers.map((r: any) => r.id);
+        const { error: bulkErr } = await supabase.from('rental_settlements').update({ fuel_unit_price: unit }).in('id', ids);
+        if (bulkErr) {
+          alert('Diğer araçlara yazılamadı: ' + bulkErr.message);
+        } else {
+          setDbRentalSettlements(prev => prev.map((r: any) => ids.includes(r.id) ? { ...r, fuel_unit_price: unit } : r));
+        }
+      }
+    }
     setRentalEditRow(null);
   };
 
@@ -9734,8 +9775,11 @@ export default function App() {
 
         {activeTab === 'income_report' && (() => {
           const money = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const gelirRows = periodIncomeRows;
+          const giderKalemKayitlar = periodExpenseRows;
           const girdi = Math.max(0, totalCollectedCash);
           const cikti = Math.max(0, totalPeriodPaidExpenses);
+          const raporNet = periodProfit;
           const flowTotal = girdi + cikti;
           const girdiShare = flowTotal > 0 ? (girdi / flowTotal) * 100 : 50;
           const barMax = Math.max(girdi, cikti, 1);
@@ -9745,33 +9789,23 @@ export default function App() {
             title: (l: { title: string }) => l.title,
             amount: (l: { amount: number }) => l.amount
           };
-          const inLines = sortByColumn(periodIncomeRows.map((inv: any) => ({
+          const inLines = sortByColumn(gelirRows.map((inv: any) => ({
             date: formatDateTR(inv.issue_date),
             sortDate: sanitizeDate(inv.issue_date) || '',
             title: String(inv.invoice_no || '').trim() || String(inv.category || 'Gelir'),
             amount: cleanNumber(inv.total_amount)
           })), incomeInSort, cashLineGetters);
-          const outLines = sortByColumn(periodExpenseRows.map((inv: any) => ({
+          const outLines = sortByColumn(giderKalemKayitlar.map((inv: any) => ({
             date: formatDateTR(inv.issue_date),
             sortDate: sanitizeDate(inv.issue_date) || '',
-            title: String(inv.invoice_no || '').trim() || String(inv.category || 'Gider'),
+            title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
             amount: cleanNumber(inv.total_amount),
             category: String(inv.category || '')
           })), incomeOutSort, cashLineGetters);
-          const giderKalemKayitlar = dedupeGiderKalemRows(
-            (dbInvoices || []).filter((inv: any) => {
-              if (inv.direction === 'outgoing') return false;
-              if (!isDateInRange(inv.issue_date)) return false;
-              const cat = normalizeExpenseCategory(inv.category);
-              return !!cat && cat !== 'opening_balance';
-            }),
-            amountsClose
-          );
           const giderKalemOzet = (() => {
             const sums = new Map<string, number>();
             giderKalemKayitlar.forEach((inv: any) => {
-              const cat = normalizeExpenseCategory(inv.category);
-              if (!cat) return;
+              const cat = incomeReportGiderKey(inv);
               sums.set(cat, (sums.get(cat) || 0) + cleanNumber(inv.total_amount));
             });
             const rows = [...sums.entries()]
@@ -9783,7 +9817,7 @@ export default function App() {
             return { rows, total, maxAmt };
           })();
           const giderKalemDetay = (cat: string) => giderKalemKayitlar
-            .filter((inv: any) => normalizeExpenseCategory(inv.category) === cat)
+            .filter((inv: any) => incomeReportGiderKey(inv) === cat)
             .map((inv: any) => ({
               id: inv.id,
               date: formatDateTR(inv.issue_date),
@@ -9795,12 +9829,12 @@ export default function App() {
             .sort((a: { amount: number }, b: { amount: number }) => b.amount - a.amount);
           const exportExcel = () => {
             exportAoaExcel([
-              ['Tazeyol ERP — Genel Gelir Gider'],
+              ['Tazeyol ERP — Gelir Gider (kasa)'],
               ['Dönem', rangeLabel],
               [],
-              ['Girdi', totalCollectedCash],
-              ['Çıktı', totalPeriodPaidExpenses],
-              ['Net', periodProfit],
+              ['Kasaya giren', girdi],
+              ['Kasadan çıkan', cikti],
+              ['Kasa net', raporNet],
               [],
               ['Genel gider kırılımı'],
               ['Kalem', 'Tutar'],
@@ -9810,12 +9844,12 @@ export default function App() {
               ['Gelirler'],
               ['Tarih', 'Açıklama', 'Tutar'],
               ...inLines.map(l => [l.date, l.title, l.amount]),
-              ['Toplam gelir', '', totalCollectedCash],
+              ['Toplam giren', '', girdi],
               [],
               ['Giderler'],
               ['Tarih', 'Açıklama', 'Tutar'],
               ...outLines.map(l => [l.date, l.title, l.amount]),
-              ['Toplam gider', '', totalPeriodPaidExpenses]
+              ['Toplam çıkan', '', cikti]
             ], `Gelir_Gider_${filterStartDate}_${filterEndDate}.xlsx`, 'Gelir gider');
           };
           const exportPdf = async () => {
@@ -9823,9 +9857,9 @@ export default function App() {
             try {
               const blob = await htmlNodeToPdfBlob(incomeReportPdfMarkup({
                 rangeLabel,
-                girdi: totalCollectedCash,
-                cikti: totalPeriodPaidExpenses,
-                net: periodProfit,
+                girdi,
+                cikti,
+                net: raporNet,
                 inLines,
                 outLines
               }), 'landscape');
@@ -9840,9 +9874,9 @@ export default function App() {
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-5 border-b border-slate-100 gap-4">
                 <div>
-                <h3 className="font-bold text-lg text-slate-900">Genel Gelir Gider</h3>
+                <h3 className="font-bold text-lg text-slate-900">Gelir Gider · kasa</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Aylık özet. Üstteki tarih ile ana sayfa Girdi−Çıktı aynı. Nakit; fatura projeye ayrılmaz.
+                  Üst tarihteki kasa hareketleri. Ana sayfa nakit şeridi ile aynı. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
                 </p>
                 </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -9873,15 +9907,15 @@ export default function App() {
                 />
                 <div className="absolute inset-7 rounded-full bg-white flex flex-col items-center justify-center text-center px-2">
                   <span className="text-[10px] font-bold text-slate-400 tracking-wider">NET</span>
-                  <span className={`text-sm font-black leading-tight ${periodProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                    {periodProfit >= 0 ? '+' : ''}{money(periodProfit)}
+                  <span className={`text-sm font-black leading-tight ${raporNet >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {raporNet >= 0 ? '+' : ''}{money(raporNet)}
                   </span>
                     </div>
                 </div>
               <div className="flex-1 w-full space-y-5">
                 <div>
                   <div className="flex justify-between items-baseline text-xs font-bold mb-1.5">
-                    <span className="text-emerald-700 uppercase tracking-wider">Girdi</span>
+                    <span className="text-emerald-700 uppercase tracking-wider">Kasaya giren</span>
                     <span className="text-emerald-800 text-sm tabular-nums">{money(girdi)} ₺</span>
               </div>
                   <div className="h-4 rounded-full bg-slate-200 overflow-hidden">
@@ -9890,7 +9924,7 @@ export default function App() {
                 </div>
                 <div>
                   <div className="flex justify-between items-baseline text-xs font-bold mb-1.5">
-                    <span className="text-rose-700 uppercase tracking-wider">Çıktı</span>
+                    <span className="text-rose-700 uppercase tracking-wider">Kasadan çıkan</span>
                     <span className="text-rose-800 text-sm tabular-nums">{money(cikti)} ₺</span>
                   </div>
                   <div className="h-4 rounded-full bg-slate-200 overflow-hidden">
@@ -9911,34 +9945,27 @@ export default function App() {
               const pieCss = pieStops.length
                 ? `conic-gradient(${pieStops.map(s => `${s.color} ${s.from.toFixed(2)}% ${s.to.toFixed(2)}%`).join(', ')})`
                 : '#e2e8f0';
-              const kalanKalem = [
-                { label: 'Alt yüklenici', amount: unpaidSubcontractorNet, color: '#1d4ed8' },
-                { label: 'Devlet / vergi', amount: totalGovernmentPaymentsDebt, color: '#b45309' },
-                { label: 'Açık genel gider', amount: totalGeneralCompanyExpensesDebt, color: '#be123c' },
-                { label: 'Personel', amount: totalEmployeeFutureDebt, color: '#0f766e' }
-              ].filter(k => k.amount > 0.009);
-              const kalanMax = Math.max(...kalanKalem.map(k => k.amount), 1);
               return (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="rounded-2xl border border-slate-200 p-5 flex flex-col justify-center min-h-[180px]">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Net</span>
-                <div className={`text-3xl sm:text-4xl font-black tabular-nums mt-2 ${periodProfit >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
-                  {periodProfit >= 0 ? '' : '−'}{money(Math.abs(periodProfit))} ₺
+                <div className={`text-3xl sm:text-4xl font-black tabular-nums mt-2 ${raporNet >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
+                  {raporNet >= 0 ? '' : '−'}{money(Math.abs(raporNet))} ₺
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                   <div>
-                    <span className="text-slate-400 block">Satışlar</span>
+                    <span className="text-slate-400 block">Kasaya giren</span>
                     <b className="text-emerald-700 tabular-nums">{money(girdi)} ₺</b>
                   </div>
                   <div>
-                    <span className="text-slate-400 block">Giderler</span>
+                    <span className="text-slate-400 block">Kasadan çıkan</span>
                     <b className="text-rose-700 tabular-nums">{money(cikti)} ₺</b>
                   </div>
                 </div>
               </div>
               <div className="rounded-2xl border border-slate-200 p-5">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Gider dağılımı</span>
-                <p className="text-[10px] text-slate-400 mt-0.5">Girilen gider faturaları — nakit, kart ve henüz ödenmemiş.</p>
+                <p className="text-[10px] text-slate-400 mt-0.5">Kasadan çıkanların kırılımı. Çıkan çubuğu ile aynı toplam.</p>
                 <div className="flex items-center gap-4 mt-3">
                   <div className="w-28 h-28 rounded-full shrink-0 border border-slate-100" style={{ background: pieCss }} />
                   <div className="flex-1 space-y-1 min-w-0">
@@ -9951,43 +9978,24 @@ export default function App() {
                         <span className="tabular-nums text-slate-600 shrink-0">{s.pct.toFixed(0)}%</span>
                       </div>
                     ))}
-                    {!pieStops.length && <span className="text-xs text-slate-400">Bu ay genel gider yok.</span>}
+                    {!pieStops.length && <span className="text-xs text-slate-400">Bu aralıkta kasa çıkışı yok.</span>}
                   </div>
                 </div>
               </div>
-              {kalanKalem.length > 0 && (
-                <div className="rounded-2xl border border-slate-200 p-5 lg:col-span-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Açık borçlar (şimdi)</span>
-                  <p className="text-[11px] text-slate-400 mt-0.5 mb-3">Aya göre değil; ödenmemiş kalan. Proje ayrımı yok.</p>
-                  <div className="space-y-2">
-                    {kalanKalem.map(k => (
-                      <div key={k.label}>
-                        <div className="flex justify-between text-[11px] font-semibold mb-1">
-                          <span className="text-slate-700">{k.label}</span>
-                          <span className="tabular-nums">{money(k.amount)} ₺</span>
-                        </div>
-                        <div className="h-3 rounded-full bg-slate-100 overflow-hidden">
-                          <div className="h-full rounded-full" style={{ width: `${Math.max((k.amount / kalanMax) * 100, 3)}%`, background: k.color }} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
               );
             })()}
             <div>
               <div className="flex items-end justify-between gap-3 mb-3">
                 <div>
-                  <h4 className="text-sm font-bold text-slate-800">Genel gider kırılımı</h4>
+                  <h4 className="text-sm font-bold text-slate-800">Kasa çıkış kırılımı</h4>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Girdiğiniz gider türleri (kasa, kart ve henüz ödenmemiş). Maaş ve taşeron yok. Toplam {money(giderKalemOzet.total)} ₺ · kaleme basınca altındaki kayıtlar açılır
+                    Bu aralıkta kasadan çıkanlar. Toplam {money(giderKalemOzet.total)} ₺ · kaleme basınca kayıtlar açılır
                   </p>
                 </div>
               </div>
               {giderKalemOzet.rows.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4">Bu aralıkta genel gider türünde kasa çıkışı yok.</p>
+                <p className="text-xs text-slate-400 py-4">Bu aralıkta kasa çıkışı yok.</p>
               ) : (
                 <div className="space-y-2">
                   {giderKalemOzet.rows.map(r => {
@@ -10038,7 +10046,7 @@ export default function App() {
               )}
             </div>
             <div>
-              <h4 className="text-sm font-bold text-slate-800 mb-2">Gelirler ({inLines.length})</h4>
+              <h4 className="text-sm font-bold text-slate-800 mb-2">Kasaya girenler ({inLines.length})</h4>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
@@ -10064,7 +10072,7 @@ export default function App() {
               </div>
             </div>
             <div>
-              <h4 className="text-sm font-bold text-slate-800 mb-2">Giderler ({outLines.length})</h4>
+              <h4 className="text-sm font-bold text-slate-800 mb-2">Kasadan çıkanlar ({outLines.length})</h4>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
