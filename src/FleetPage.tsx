@@ -2,7 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { Plus, X, Download, Printer } from 'lucide-react';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
 import { formatMoneyTR, formatMoneyAmountTR } from './money';
-import { inferVehicleChargeKind, type VehicleChargeKind } from './vehicleCharge';
+import {
+  calendarDayFromValue,
+  classifyVehicleMovement,
+  inferVehicleChargeKind,
+  vehicleMovementDate,
+  vehicleMovementLabel,
+  type VehicleChargeKind
+} from './vehicleCharge';
 
 const SKIP = new Set([
   'freight_sales',
@@ -50,8 +57,28 @@ function cleanPlate(p: string) {
   return String(p || '').replace(/\s+/g, '').toUpperCase();
 }
 
-function catLabel(cat: string) {
-  return CAT_LABELS[cat] || String(cat || 'Gider').replace(/_/g, ' ');
+function catLabel(inv: any) {
+  const kind = classifyVehicleMovement(inv);
+  return vehicleMovementLabel(kind) || CAT_LABELS[kind] || CAT_LABELS[String(inv?.category || '')] || 'Gider';
+}
+
+function policyTitle(kind: string, veh: any) {
+  const firm = kind === 'kasko'
+    ? String(veh?.kasko_company || '').trim()
+    : kind === 'sigorta'
+      ? String(veh?.insurance_company || '').trim()
+      : '';
+  if (kind === 'sigorta') return firm || 'Trafik sigortası';
+  if (kind === 'kasko') return firm || 'Kasko';
+  if (kind === 'muayene') return 'Muayene';
+  if (kind === 'mtv') return 'MTV';
+  return '';
+}
+
+function movementTitle(inv: any, veh: any, kind: string) {
+  const policy = policyTitle(kind, veh);
+  if (policy) return policy;
+  return String(inv?.invoice_no || '').trim() || 'Gider';
 }
 
 function invoicesForPlate(invoices: any[], plate: string) {
@@ -113,18 +140,64 @@ export default function FleetPage({
 
   const plateLines = useMemo(() => {
     if (!openVeh) return [];
-    return invoicesForPlate(invoices, openVeh.plate_number)
-      .map((inv: any) => ({
+    const invLines = invoicesForPlate(invoices, openVeh.plate_number)
+      .map((inv: any) => {
+        const kind = classifyVehicleMovement(inv);
+        return {
         id: inv.id,
-        date: String(inv.issue_date || inv.created_at || '').slice(0, 10),
-        title: String(inv.invoice_no || '').trim() || 'Gider',
-        cat: catLabel(inv.category),
+        date: vehicleMovementDate(inv),
+        title: movementTitle(inv, openVeh, kind),
+        cat: catLabel(inv),
+        kind,
         amount: cleanNumber(inv.total_amount),
+        fromKunye: false,
         extraPlates: [...String(inv.invoice_no || '').matchAll(/\[([^\]]+)\]/g)]
           .map(m => String(m[1]).replace(/\s+/g, '').toUpperCase())
           .filter(t => t !== 'KK' && t !== cleanPlate(openVeh.plate_number))
-      }))
-      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      };
+      });
+    const haveKindYear = new Set(invLines.map(l => `${l.kind}|${String(l.date).slice(0, 4)}`));
+    const kunye: typeof invLines = [];
+    const pushKunye = (kind: string, dateVal: any, title: string, amount: number) => {
+      const date = calendarDayFromValue(dateVal);
+      if (!(amount > 0.009)) return;
+      const y = (date || '').slice(0, 4);
+      if (y && haveKindYear.has(`${kind}|${y}`)) return;
+      if (!date) return;
+      kunye.push({
+        id: `kunye-${kind}`,
+        date,
+        title,
+        cat: vehicleMovementLabel(kind) || title,
+        kind,
+        amount,
+        fromKunye: true,
+        extraPlates: []
+      });
+    };
+    pushKunye('sigorta', openVeh.insurance_start_date, policyTitle('sigorta', openVeh), cleanNumber(openVeh.insurance_cost));
+    pushKunye('kasko', openVeh.kasko_start_date, policyTitle('kasko', openVeh), cleanNumber(openVeh.kasko_cost));
+    pushKunye('muayene', openVeh.next_inspection_date, 'Muayene', cleanNumber(openVeh.inspection_cost));
+    const mtvAmt = cleanNumber(openVeh.last_mtv_cost);
+    if (mtvAmt > 0.009) {
+      const mtvDate = calendarDayFromValue(openVeh.mtv_date)
+        || calendarDayFromValue(openVeh.insurance_start_date)
+        || `${new Date().getFullYear()}-01-01`;
+      const y = mtvDate.slice(0, 4);
+      if (!haveKindYear.has(`mtv|${y}`)) {
+        kunye.push({
+          id: 'kunye-mtv',
+          date: mtvDate,
+          title: 'Künye · MTV',
+          cat: 'MTV',
+          kind: 'mtv',
+          amount: mtvAmt,
+          fromKunye: true,
+          extraPlates: []
+        });
+      }
+    }
+    return [...invLines, ...kunye].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }, [openVeh, invoices, cleanNumber]);
 
   const years = useMemo(() => {
@@ -297,7 +370,7 @@ export default function FleetPage({
               <SortTh className="py-3 px-3" label="Tip" field="type" sort={sort} onSort={setSort} />
               <SortTh className="py-3 px-3" label="Durum" field="status" sort={sort} onSort={setSort} />
               <SortTh className="py-3 px-3" label="Sürücü" field="driver" sort={sort} onSort={setSort} />
-              <SortTh className="py-3 px-3" label="Sigorta" field="insurance" sort={sort} onSort={setSort} firstDir="desc" />
+              <SortTh className="py-3 px-3" label="Trafik sigortası" field="insurance" sort={sort} onSort={setSort} firstDir="desc" />
               <SortTh className="py-3 px-3" label="Kasko" field="kasko" sort={sort} onSort={setSort} firstDir="desc" />
               <SortTh className="py-3 px-3" label="Yıllık MTV" field="mtv" sort={sort} onSort={setSort} firstDir="desc" />
               <SortTh className="py-3 px-3" label="Muayene" field="inspection" sort={sort} onSort={setSort} />
@@ -390,7 +463,7 @@ export default function FleetPage({
               <div>
                 <h3 className="font-black text-slate-900 text-lg font-mono">{openVeh.plate_number}</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {normalizeVehicleType(openVeh.vehicle_type)} · {openVeh.driver_name || 'sürücü yok'} · açıklama veya fatura no’da bu plaka geçen giderler
+                  {normalizeVehicleType(openVeh.vehicle_type)} · {openVeh.driver_name || 'sürücü yok'} · MTV, kasko, trafik sigortası, muayene ve plakalı giderler
                 </p>
               </div>
               <button type="button" onClick={() => setOpenVeh(null)} className="p-1.5 text-slate-400 hover:text-slate-700"><X className="w-5 h-5" /></button>
@@ -412,7 +485,7 @@ export default function FleetPage({
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3 text-[11px]">
-              <div className="rounded-lg bg-slate-50 border border-slate-100 p-2">Sigorta <b className="block text-sm">{money(cleanNumber(openVeh.insurance_cost))} ₺</b></div>
+              <div className="rounded-lg bg-slate-50 border border-slate-100 p-2">Trafik sigortası <b className="block text-sm">{money(cleanNumber(openVeh.insurance_cost))} ₺</b></div>
               <div className="rounded-lg bg-slate-50 border border-slate-100 p-2">Kasko <b className="block text-sm">{money(cleanNumber(openVeh.kasko_cost))} ₺</b></div>
               <div className="rounded-lg bg-slate-50 border border-slate-100 p-2">MTV <b className="block text-sm">{money(cleanNumber(openVeh.last_mtv_cost))} ₺</b></div>
               <div className="rounded-lg bg-slate-50 border border-slate-100 p-2">Muayene <b className="block text-sm">{money(cleanNumber(openVeh.inspection_cost))} ₺</b></div>
@@ -437,14 +510,18 @@ export default function FleetPage({
                       <td className="py-2 px-3 text-right font-bold tabular-nums">{money(l.amount)} ₺</td>
                       {onUnlinkPlate ? (
                         <td className="py-2 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void onUnlinkPlate(l.id, openVeh.plate_number)}
-                            className="text-[10px] font-bold text-rose-600 hover:underline whitespace-nowrap"
-                            title="Yanlış plaka seçildiyse bu kayıttan çıkar"
-                          >
-                            Bu plakadan çıkar
-                          </button>
+                          {l.fromKunye ? (
+                            <span className="text-[10px] text-slate-400">künye</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void onUnlinkPlate(l.id, openVeh.plate_number)}
+                              className="text-[10px] font-bold text-rose-600 hover:underline whitespace-nowrap"
+                              title="Yanlış plaka seçildiyse bu kayıttan çıkar"
+                            >
+                              Bu plakadan çıkar
+                            </button>
+                          )}
                           {l.extraPlates.length > 0 && (
                             <span className="block text-[10px] text-amber-700">+ {l.extraPlates.join(', ')}</span>
                           )}
@@ -453,7 +530,7 @@ export default function FleetPage({
                     </tr>
                   ))}
                   {!visibleLines.length && (
-                    <tr><td colSpan={onUnlinkPlate ? 5 : 4} className="py-8 text-center text-slate-400">Bu plakada faturalı gider yok. Genel giderde plakayı açıklamaya yazın.</td></tr>
+                    <tr><td colSpan={onUnlinkPlate ? 5 : 4} className="py-8 text-center text-slate-400">Bu plakada hareket yok.</td></tr>
                   )}
                 </tbody>
                 {visibleLines.length > 0 && (
@@ -467,7 +544,7 @@ export default function FleetPage({
               </table>
             </div>
             <p className="text-[11px] text-slate-400 mt-3">
-              Künye sabitleri yıllık kart tutarıdır; alttaki liste Genel Gider / tedarik faturalarıdır. Genel toplam {money(sabit + linesTotal)} ₺.
+              Listede MTV, kasko, trafik sigortası, muayene ve diğer plakalı giderler vardır. Aynı yıl faturası yoksa künye satırı yazılır. Trafik cezası ödeme tarihine göre durur.
             </p>
           </div>
         </div>

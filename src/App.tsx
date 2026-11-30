@@ -116,6 +116,7 @@ import { formatMoneyTR, formatNumTR, moneyInputValue, roundMoney } from './money
 import { writeExcelAoa, excelKeepNumber } from './excelOut';
 import { inferVehicleChargeKind, stripVehicleChargeTags, vehicleChargeTag, type VehicleChargeKind } from './vehicleCharge';
 import MonthlyViewPage from './MonthlyViewPage';
+import SpecialPlateReportPage from './SpecialPlateReportPage';
 
 // KURUMSAL TAZEYOL LOGO + ERP BİLEŞENİ
 function PortalTechFooter() {
@@ -1635,6 +1636,7 @@ export default function App() {
       const a = moduleAccessLevel(portalAccess, 'hal_saha');
       return a === 'view' || a === 'edit';
     }
+    if (mod === 'special_plate_report') return false;
     const a = moduleAccessLevel(portalAccess, mod);
     return a === 'view' || a === 'edit';
   };
@@ -1649,7 +1651,7 @@ export default function App() {
 
     // 2. NAVİGASYON & TARİH FİLTRELERİ
  const [activeTab, setActiveTab] = useState<
-    'overview' | 'customers' | 'subcontractors' | 'sub_accounts' | 'sub_ibans' | 'sales_customers' | 'dis_alim' | 'employees' | 'fleet' | 'arac_filosu' | 'profitability' | 'collections' | 'credit_cards' | 'payments' | 'general_expenses' | 'monthly_view' | 'income_report' | 'plate_rentals' | 'rental_settlements' | 'trip_settlements' | 'hal_saha' | 'hal_saha_report' | 'users'
+    'overview' | 'customers' | 'subcontractors' | 'sub_accounts' | 'sub_ibans' | 'sales_customers' | 'dis_alim' | 'employees' | 'fleet' | 'arac_filosu' | 'profitability' | 'collections' | 'credit_cards' | 'payments' | 'general_expenses' | 'monthly_view' | 'income_report' | 'special_plate_report' | 'plate_rentals' | 'rental_settlements' | 'trip_settlements' | 'hal_saha' | 'hal_saha_report' | 'users'
   >('overview');
 
   useEffect(() => {
@@ -1908,19 +1910,19 @@ export default function App() {
       ] = await Promise.all([
         loadIf(want('payments'), 'payment_batches'),
         loadIf(want('payments') || want('subcontractors'), 'advance_installments'),
-        loadIf(want('fleet') || want('profitability') || want('plate_rentals') || want('hal_saha') || want('payments'), 'vehicles', { column: 'id', ascending: true }),
+        loadIf(want('fleet') || want('profitability') || want('plate_rentals') || want('hal_saha') || want('payments') || want('income_report'), 'vehicles', { column: 'id', ascending: true }),
         loadIf(finance, 'invoices', { column: 'created_at', ascending: false }),
-        loadIf(want('employees') || want('profitability'), 'employees', { column: 'id', ascending: true }),
+        loadIf(want('employees') || want('profitability') || want('income_report'), 'employees', { column: 'id', ascending: true }),
         loadIf(want('subcontractors') || want('sub_accounts') || want('payments') || want('employees'), 'advance_payments', { column: 'created_at', ascending: false }),
         loadIf(want('credit_cards'), 'credit_cards', { column: 'due_date', ascending: true }),
         loadIf(want('subcontractors') || want('sub_accounts') || want('sub_ibans') || want('payments') || want('arac_filosu'), 'subcontractors', { column: 'name', ascending: true }),
         loadIf(want('sub_accounts'), 'subcontractor_ledger'),
-        loadIf(want('employees'), 'employee_transactions', { column: 'created_at', ascending: false }),
+        loadIf(want('employees') || want('profitability') || want('income_report'), 'employee_transactions', { column: 'created_at', ascending: false }),
         loadIf(want('customers') || want('sales_customers') || want('collections'), 'customers', { column: 'name', ascending: true }),
         loadIf(isAdmin || isReporter, 'app_settings'),
         loadIf(want('profitability') || want('trip_settlements'), 'vehicle_monthly_inputs'),
         loadIf(want('plate_rentals'), 'plate_rentals', { column: 'renewal_date', ascending: true }),
-        loadIf(want('rental_settlements'), 'rental_settlements', { column: 'year_month', ascending: false }),
+        loadIf(want('rental_settlements') || want('profitability') || want('income_report'), 'rental_settlements', { column: 'year_month', ascending: false }),
         loadIf(want('rental_settlements'), 'rental_settlement_tariffs', { column: 'province', ascending: true }),
         loadIf(want('hal_saha'), 'hal_firms', { column: 'name', ascending: true }),
         loadIf(want('hal_saha'), 'hal_entries', { column: 'entry_date', ascending: false }),
@@ -1929,8 +1931,8 @@ export default function App() {
         loadIf(want('trip_settlements'), 'trip_settlements', { column: 'year_month', ascending: false }),
         loadIf(want('trip_settlements') || want('profitability'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
         loadIf(want('trip_settlements') || want('arac_filosu') || isAdmin, 'trip_filo_depots', { column: 'sort_order', ascending: true }),
-        loadIf(want('arac_filosu') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
-        loadIf(want('arac_filosu') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
+        loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
+        loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
         loadIf(want('arac_filosu') || isAdmin, 'fleet_code_jobs', { column: 'sort_order', ascending: true }),
         loadIf(want('arac_filosu') || isAdmin, 'fleet_code_places', { column: 'sort_order', ascending: true }),
         loadIf(want('dis_alim'), 'dis_alim_lines', { column: 'invoice_date', ascending: false })
@@ -6174,13 +6176,17 @@ export default function App() {
       fullTitle = fullTitle.replace(/^\[KK\]\s*/i, '');
       const paidByCard = expenseFormData.status === 'paid' && expenseFormData.paidSource === 'card';
       if (paidByCard) fullTitle = `[KK] ${fullTitle}`;
+      const issueDate = expenseFormData.issueDate;
+      const dueDate = expenseFormData.status === 'unpaid' && expenseFormData.category !== 'traffic_fines'
+        ? issueDate
+        : (expenseFormData.dueDate || issueDate);
       const payload: any = {
         invoice_no: fullTitle,
         direction: 'incoming',
         category: expenseFormData.category || 'other',
         total_amount: amt,
-        issue_date: expenseFormData.issueDate,
-        due_date: expenseFormData.dueDate || expenseFormData.issueDate,
+        issue_date: issueDate,
+        due_date: dueDate,
         status: expenseFormData.status,
         paid_source: expenseFormData.status === 'paid' ? (paidByCard ? 'card' : 'cash') : null
       };
@@ -7223,6 +7229,7 @@ export default function App() {
     { id: 'profitability', label: 'Öz Mal Karlılık & Maliyet', badge: dbProfitability.length, icon: BarChart3 },
     { id: 'monthly_view', label: 'Aylık görünüm', icon: Calendar },
     { id: 'income_report', label: 'Gelir Gider Raporu', icon: FileText },
+    { id: 'special_plate_report', label: 'Özel plaka rapor', icon: FileSpreadsheet },
     { id: 'collections', label: 'Müşteri Tahsilatları', badge: dbInvoices.filter(i => i.category === 'customer_collection' || i.category === 'customer_advance').length, icon: Coins },
     { id: 'general_expenses', label: 'Genel Giderler & Tedarik', icon: Receipt },
     { id: 'rental_settlements', label: 'Kiralık Araçlar', badge: dbRentalSettlements.length, icon: FileSpreadsheet },
@@ -7235,7 +7242,7 @@ export default function App() {
   const sidebarItems = menuItems.filter((item) => canViewMod(item.id));
   const menuById = Object.fromEntries(menuItems.map((item) => [item.id, item]));
   const sidebarGroups = [
-    { id: 'reports', label: 'Raporlar', itemIds: ['monthly_view', 'income_report', 'profitability', 'dis_alim', 'hal_saha_report'] },
+    { id: 'reports', label: 'Raporlar', itemIds: ['monthly_view', 'income_report', 'special_plate_report', 'profitability', 'dis_alim', 'hal_saha_report'] },
     { id: 'money', label: 'Para', itemIds: ['sales_customers', 'collections', 'customers', 'credit_cards', 'general_expenses'] },
     { id: 'sub', label: 'Alt yüklenici', itemIds: ['subcontractors', 'sub_accounts', 'payments', 'sub_ibans', 'rental_settlements', 'trip_settlements'] },
     { id: 'fleet', label: 'Araç', itemIds: ['arac_filosu', 'fleet', 'plate_rentals'] },
@@ -9773,6 +9780,26 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'special_plate_report' && canViewMod('special_plate_report') && (
+          <SpecialPlateReportPage
+            rentalSettlements={dbRentalSettlements}
+            invoices={dbInvoices}
+            vehicles={dbVehicles}
+            fleetVehicles={dbAracVehicles}
+            employees={dbEmployees}
+            canEdit={isAdmin}
+            defaultSgk={sgkDriverAmount}
+            cleanNumber={cleanNumber}
+            formatDateTR={formatDateTR}
+            namesMatch={namesMatch}
+            driverPayForMonth={(emp, yearMonth) => {
+              const p = employeePayForMonth(emp, yearMonth);
+              return { base: p.base, bonus: p.bonus };
+            }}
+            employmentFactor={(hire, yearMonth) => Number(employmentShareForMonth(hire, yearMonth).factor) || 0}
+          />
+        )}
+
         {activeTab === 'income_report' && (() => {
           const money = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           const gelirRows = periodIncomeRows;
@@ -10348,7 +10375,7 @@ export default function App() {
                     <tr key={item.id} className="hover:bg-slate-50 transition">
                       <td className="py-3 px-4 font-medium text-slate-800">{item.invoice_no}</td>
                       <td className="py-3 px-4 text-slate-500">{expenseCategoryLabel(String(item.category || ''))}</td>
-                      <td className="py-3 px-4 text-slate-600">{formatDateTR(item.issue_date)}</td>
+                      <td className="py-3 px-4 text-slate-600">{formatDateTR(item.category === 'traffic_fines' ? (item.due_date || item.issue_date) : item.issue_date)}</td>
                       <td className="py-3 px-4">
                         <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${item.status === 'paid' ? (isExpensePaidByCard(item) ? 'bg-purple-100 text-purple-800' : 'bg-emerald-100 text-emerald-800') : 'bg-rose-100 text-rose-800'}`}>
                           {item.status === 'paid' ? (isExpensePaidByCard(item) ? 'Kartla ödendi' : 'Kasa / banka') : 'Ödenecek'}
@@ -11366,14 +11393,63 @@ export default function App() {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Fatura / İşlem Tarihi</label>
-                  <input type="date" value={expenseFormData.issueDate} onChange={e => setExpenseFormData({ ...expenseFormData, issueDate: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white" />
+                  <input
+                    type="date"
+                    value={expenseFormData.issueDate}
+                    onChange={e => {
+                      const issueDate = e.target.value;
+                      const keepPay = expenseFormData.status === 'paid' || expenseFormData.category === 'traffic_fines';
+                      setExpenseFormData({
+                        ...expenseFormData,
+                        issueDate,
+                        dueDate: keepPay ? (expenseFormData.dueDate || issueDate) : issueDate
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                  />
                 </div>
               </div>
+              {(expenseFormData.status === 'paid' || expenseFormData.category === 'traffic_fines') && (
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ödeme tarihi</label>
+                <input
+                  type="date"
+                  value={expenseFormData.dueDate || expenseFormData.issueDate}
+                  onChange={e => setExpenseFormData({ ...expenseFormData, dueDate: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {expenseFormData.status === 'unpaid'
+                    ? 'Ödenecekken fatura tarihi ile aynı tutulur. Ödeyince buraya ödeme günü yazılır.'
+                    : 'Ödendiğinde not edilen gün. Fatura tarihi değişmez.'}
+                </p>
+              </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Ödeme Durumu</label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => setExpenseFormData({ ...expenseFormData, status: 'unpaid' })} className={`p-2 rounded-lg border text-center transition ${expenseFormData.status === 'unpaid' ? 'bg-rose-50 border-rose-500 text-rose-700 font-bold' : 'bg-white border-slate-200'}`}>Ödenecek (Açık)</button>
-                  <button type="button" onClick={() => setExpenseFormData({ ...expenseFormData, status: 'paid' })} className={`p-2 rounded-lg border text-center transition ${expenseFormData.status === 'paid' ? 'bg-emerald-50 border-emerald-500 text-emerald-700 font-bold' : 'bg-white border-slate-200'}`}>Ödendi (Kapandı)</button>
+                  <button
+                    type="button"
+                    onClick={() => setExpenseFormData({ ...expenseFormData, status: 'unpaid', dueDate: expenseFormData.issueDate })}
+                    className={`p-2 rounded-lg border text-center transition ${expenseFormData.status === 'unpaid' ? 'bg-rose-50 border-rose-500 text-rose-700 font-bold' : 'bg-white border-slate-200'}`}
+                  >
+                    Ödenecek (Açık)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const todayStr = new Date().toISOString().split('T')[0];
+                      const sameAsInvoice = !expenseFormData.dueDate || expenseFormData.dueDate === expenseFormData.issueDate;
+                      setExpenseFormData({
+                        ...expenseFormData,
+                        status: 'paid',
+                        dueDate: expenseFormData.status === 'unpaid' && sameAsInvoice ? todayStr : (expenseFormData.dueDate || todayStr)
+                      });
+                    }}
+                    className={`p-2 rounded-lg border text-center transition ${expenseFormData.status === 'paid' ? 'bg-emerald-50 border-emerald-500 text-emerald-700 font-bold' : 'bg-white border-slate-200'}`}
+                  >
+                    Ödendi (Kapandı)
+                  </button>
                 </div>
               </div>
               {expenseFormData.status === 'paid' && (

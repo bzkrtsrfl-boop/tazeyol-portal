@@ -1,0 +1,703 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, FileSpreadsheet, FileText } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import html2canvas from 'html2canvas';
+import { formatMoneyAmountTR, moneyInputValue, roundMoney } from './money';
+import { yearMonthTrLabel } from './disAlim';
+import { writeExcelAoa, excelKeepNumber } from './excelOut';
+import { rentalPlateKey } from './rentalMath';
+import {
+  addFixedCost,
+  addRentPeriod,
+  addSpecialPlate,
+  buildSpecialPlateDraft,
+  expenseMonthAfter,
+  fixedCostsForPlate,
+  invoicesForReportMasraf,
+  loadSpecialPlateSettings,
+  masrafCategoryLabel,
+  monthOverrideKey,
+  rentalSnapForPlateMonth,
+  removeFixedCost,
+  removeRentPeriod,
+  rentPeriodForMonth,
+  saveSpecialPlateSettings,
+  setMonthOverride,
+  specialPlatePdfFileName,
+  specialPlatePdfMarkup,
+  type SpecialPlateDraft,
+  type SpecialPlateSettings
+} from './specialPlateReport';
+import PortalInput from './PortalInput';
+
+type DriverCost = { name: string; base: number; bonus: number; sgk: number };
+
+type Props = {
+  rentalSettlements: any[];
+  invoices: any[];
+  vehicles: any[];
+  fleetVehicles: any[];
+  employees: any[];
+  canEdit: boolean;
+  defaultSgk: number;
+  cleanNumber: (v: any) => number;
+  formatDateTR: (d: any) => string;
+  namesMatch: (a: string, b: string) => boolean;
+  driverPayForMonth: (emp: any, ym: string) => { base: number; bonus: number };
+  employmentFactor: (hire: any, ym: string) => number;
+};
+
+function money(n: number) {
+  return formatMoneyAmountTR(n);
+}
+
+function currentYm() {
+  const d = new Date();
+  const m = d.getMonth() + 1;
+  return `${d.getFullYear()}-${m < 10 ? '0' + m : m}`;
+}
+
+async function htmlNodeToPdfBlob(html: string) {
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;left:-14000px;top:0;z-index:-1;';
+  wrap.innerHTML = html;
+  document.body.appendChild(wrap);
+  const node = wrap.firstElementChild as HTMLElement;
+  await Promise.all(Array.from(wrap.querySelectorAll('img')).map((img) => (img as HTMLImageElement).decode().catch(() => null)));
+  const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff', useCORS: true, windowWidth: node.scrollWidth, windowHeight: node.scrollHeight });
+  wrap.remove();
+  const pageW = 210;
+  const pageH = 297;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  let imgW = pageW;
+  let imgH = (canvas.height * pageW) / canvas.width;
+  if (imgH > pageH) {
+    imgW = (pageW * pageH) / imgH;
+    imgH = pageH;
+  }
+  const img = canvas.toDataURL('image/png');
+  doc.addImage(img, 'PNG', (pageW - imgW) / 2, 0, imgW, imgH);
+  return doc.output('blob');
+}
+
+function downloadBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function findVehicle(vehicles: any[], fleet: any[], plate: string) {
+  const key = rentalPlateKey(plate);
+  const a = (vehicles || []).find((v: any) => rentalPlateKey(v.plate_number || v.plate) === key);
+  if (a) return a;
+  return (fleet || []).find((v: any) => rentalPlateKey(v.plate) === key) || null;
+}
+
+export default function SpecialPlateReportPage({
+  rentalSettlements,
+  invoices,
+  vehicles,
+  fleetVehicles,
+  employees,
+  canEdit,
+  defaultSgk,
+  cleanNumber,
+  formatDateTR,
+  namesMatch,
+  driverPayForMonth,
+  employmentFactor
+}: Props) {
+  const [settings, setSettings] = useState<SpecialPlateSettings>(() => loadSpecialPlateSettings());
+  const [ym, setYm] = useState(currentYm);
+  const [plate, setPlate] = useState(settings.plates[0] || '34 DAD 739');
+  const [rentText, setRentText] = useState('');
+  const [fuelUnitText, setFuelUnitText] = useState('');
+  const [fuelRateText, setFuelRateText] = useState('');
+  const [mazotText, setMazotText] = useState('');
+  const [hgsText, setHgsText] = useState('');
+  const [filoText, setFiloText] = useState('');
+  const [visitText, setVisitText] = useState('');
+  const [maasText, setMaasText] = useState('');
+  const [primText, setPrimText] = useState('');
+  const [sskText, setSskText] = useState('');
+  const [lineAmt, setLineAmt] = useState<Record<string, string>>({});
+  const [dropped, setDropped] = useState<string[]>([]);
+  const [shown, setShown] = useState<SpecialPlateDraft | null>(null);
+  const [shownLines, setShownLines] = useState<{ date: string; kind: string; title: string; amount: number }[]>([]);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const overrideRef = useRef<any>(null);
+  const [newPlate, setNewPlate] = useState('');
+  const [periodFrom, setPeriodFrom] = useState('');
+  const [periodTo, setPeriodTo] = useState('');
+  const [periodAmt, setPeriodAmt] = useState('');
+  const [fixedLabel, setFixedLabel] = useState('');
+  const [fixedAmt, setFixedAmt] = useState('');
+
+  const persist = (next: SpecialPlateSettings) => {
+    setSettings(next);
+    saveSpecialPlateSettings(next);
+  };
+
+  const snap = useMemo(
+    () => rentalSnapForPlateMonth(rentalSettlements, plate, ym),
+    [rentalSettlements, plate, ym]
+  );
+  const period = useMemo(() => rentPeriodForMonth(settings, plate, ym), [settings, plate, ym]);
+  const fixed = useMemo(() => fixedCostsForPlate(settings, plate), [settings, plate]);
+  const expenseYm = expenseMonthAfter(ym);
+  const expenses = useMemo(
+    () => invoicesForReportMasraf(invoices, plate, ym, cleanNumber, [...(vehicles || []), ...(fleetVehicles || [])]),
+    [invoices, plate, ym, cleanNumber, vehicles, fleetVehicles]
+  );
+
+  const driverCost: DriverCost = useMemo(() => {
+    const veh = findVehicle(vehicles, fleetVehicles, plate);
+    const driverName = String(veh?.driver_name || '');
+    const emp = driverName
+      ? (employees || []).find((e: any) => namesMatch(e.full_name, driverName))
+      : null;
+    if (!emp) return { name: driverName, base: 0, bonus: 0, sgk: 0 };
+    const pay = driverPayForMonth(emp, ym);
+    const factor = employmentFactor(emp.hire_date, ym);
+    const fullSgk =
+      emp.employer_sgk === null || emp.employer_sgk === undefined || emp.employer_sgk === ''
+        ? defaultSgk
+        : cleanNumber(emp.employer_sgk);
+    return {
+      name: String(emp.full_name || driverName),
+      base: pay.base,
+      bonus: pay.bonus,
+      sgk: roundMoney(fullSgk * (Number(factor) || 0))
+    };
+  }, [vehicles, fleetVehicles, employees, plate, ym, namesMatch, driverPayForMonth, employmentFactor, defaultSgk, cleanNumber]);
+
+  useEffect(() => {
+    const stored = loadSpecialPlateSettings();
+    const ov = stored.monthOverrides[monthOverrideKey(plate, ym)] || {};
+    const periodRow = rentPeriodForMonth(stored, plate, ym);
+    const rent = ov.rent != null ? ov.rent : (periodRow?.amount ?? snap.rentSystem);
+    const unit = ov.fuelUnit != null ? ov.fuelUnit : snap.fuelUnit;
+    const rate = ov.fuelRate != null ? ov.fuelRate : snap.fuelRate;
+    setRentText(moneyInputValue(rent));
+    setFuelUnitText(moneyInputValue(unit));
+    setFuelRateText(rate === 0 ? '' : String(rate));
+    setMazotText(moneyInputValue(ov.mazot != null ? ov.mazot : snap.fuelCharge));
+    setHgsText(moneyInputValue(ov.hgs != null ? ov.hgs : snap.hgs));
+    setFiloText(moneyInputValue(ov.extraWork != null ? ov.extraWork : snap.extraWork));
+    setVisitText(moneyInputValue(ov.visit != null ? ov.visit : snap.visit));
+    setMaasText(moneyInputValue(ov.maas != null ? ov.maas : driverCost.base));
+    setPrimText(moneyInputValue(ov.bonus != null ? ov.bonus : driverCost.bonus));
+    setSskText(moneyInputValue(ov.ssk != null ? ov.ssk : driverCost.sgk));
+    setDropped(ov.droppedExpenseIds || []);
+    setShown(null);
+    setShownLines([]);
+  }, [plate, ym, snap.found, snap.km, snap.rentSystem, snap.fuelUnit, snap.fuelCharge, snap.hgs, snap.extraWork, snap.visit, driverCost.base, driverCost.bonus, driverCost.sgk]);
+
+  const expenseSig = expenses.map(e => `${e.id}:${e.amount}`).join('|');
+  useEffect(() => {
+    const ov = loadSpecialPlateSettings().monthOverrides[monthOverrideKey(plate, ym)] || {};
+    const next: Record<string, string> = {};
+    expenses.forEach((e) => {
+      const amt = ov.expenseAmounts && ov.expenseAmounts[e.id] != null ? ov.expenseAmounts[e.id] : e.amount;
+      next[e.id] = moneyInputValue(amt);
+    });
+    setLineAmt(next);
+  }, [plate, ym, expenseSig]);
+
+  const expenseAmounts: Record<string, number> = {};
+  expenses.forEach((e) => {
+    if (lineAmt[e.id] != null && lineAmt[e.id] !== '') expenseAmounts[e.id] = cleanNumber(lineAmt[e.id]);
+  });
+
+  const override = {
+    rent: cleanNumber(rentText),
+    fuelUnit: cleanNumber(fuelUnitText),
+    fuelRate: cleanNumber(fuelRateText),
+    mazot: cleanNumber(mazotText),
+    hgs: cleanNumber(hgsText),
+    extraWork: cleanNumber(filoText),
+    visit: cleanNumber(visitText),
+    maas: cleanNumber(maasText),
+    bonus: cleanNumber(primText),
+    ssk: cleanNumber(sskText),
+    expenseAmounts,
+    droppedExpenseIds: dropped
+  };
+
+  const draft = useMemo(
+    () => buildSpecialPlateDraft({
+      snap,
+      periodRent: period?.amount ?? null,
+      override,
+      maas: driverCost.base,
+      prim: driverCost.bonus,
+      ssk: driverCost.sgk,
+      expenses,
+      fixedCosts: fixed
+    }),
+    [snap, period, rentText, fuelUnitText, fuelRateText, mazotText, hgsText, filoText, visitText, maasText, primText, sskText, lineAmt, dropped, driverCost, expenses, fixed, cleanNumber]
+  );
+
+  const masrafLines = expenses.filter(e => !dropped.includes(e.id));
+  overrideRef.current = override;
+
+  const captureReport = (ov = overrideRef.current || override) => {
+    const nextDraft = buildSpecialPlateDraft({
+      snap,
+      periodRent: period?.amount ?? null,
+      override: ov,
+      maas: driverCost.base,
+      prim: driverCost.bonus,
+      ssk: driverCost.sgk,
+      expenses,
+      fixedCosts: fixed
+    });
+    const lines = expenses
+      .filter(e => !(ov.droppedExpenseIds || []).includes(e.id))
+      .map(e => ({
+        date: formatDateTR(e.date),
+        kind: masrafCategoryLabel(e.category),
+        title: e.title,
+        amount: ov.expenseAmounts && ov.expenseAmounts[e.id] != null ? ov.expenseAmounts[e.id] : e.amount
+      }));
+    fixed.forEach(c => lines.push({ date: yearMonthTrLabel(ym), kind: 'Elle ek', title: c.label, amount: c.amount }));
+    if (canEdit) {
+      const next = setMonthOverride(settings, plate, ym, ov);
+      saveSpecialPlateSettings(next);
+      setSettings(next);
+    }
+    setShown(nextDraft);
+    setShownLines(lines);
+  };
+
+  const buildReport = () => {
+    requestAnimationFrame(() => captureReport(overrideRef.current || override));
+  };
+
+  const view = draft;
+
+  const exportExcel = () => {
+    writeExcelAoa([
+      ['Tazeyol ERP — Özel plaka rapor'],
+      [plate, yearMonthTrLabel(ym)],
+      [],
+      ['GELİR'],
+      ['Filo Sefer', excelKeepNumber(view.filoKira)],
+      ['Yemek kira', excelKeepNumber(view.yemekKira)],
+      ['Yakıt KDV’siz yemek', excelKeepNumber(view.fuelIncome)],
+      ['Uğrama', excelKeepNumber(view.visit)],
+      ['Toplam KDV’siz', excelKeepNumber(view.gelirNet)],
+      ['KDV’li fatura', excelKeepNumber(view.gelirKdvli)],
+      [],
+      ['Mesafe yemek (km)', excelKeepNumber(view.km)],
+      ['Yakıt %', excelKeepNumber(view.fuelRate)],
+      ['Yakıt lt', excelKeepNumber(view.fuelLt)],
+      ['KDV’siz birim', excelKeepNumber(view.fuelUnit)],
+      ['KDV’li birim', excelKeepNumber(view.kdvFuelUnit)],
+      [],
+      ['GİDER'],
+      ['Maaş', excelKeepNumber(view.maas)],
+      ['Ek prim', excelKeepNumber(view.prim)],
+      ['SSK', excelKeepNumber(view.ssk)],
+      ['Mazot', excelKeepNumber(view.mazot)],
+      ['Araç masraf', excelKeepNumber(view.masraf)],
+      ['Sabit', excelKeepNumber(view.sabit)],
+      ['HGS', excelKeepNumber(draft.hgs)],
+      ['Filo işletme payı', excelKeepNumber(draft.isletmePayi)],
+      ['Toplam gider', excelKeepNumber(view.giderToplam)],
+      ['Kalan', excelKeepNumber(view.kalan)],
+      [],
+      ['Gider kalemleri'],
+      ['Tarih', 'Tür', 'Açıklama', 'Tutar'],
+      ...(shownLines.length ? shownLines : masrafLines.map(e => ({
+        date: formatDateTR(e.date),
+        kind: masrafCategoryLabel(e.category),
+        title: e.title,
+        amount: expenseAmounts[e.id] != null ? expenseAmounts[e.id] : e.amount
+      }))).map(e => [e.date, e.kind, e.title, excelKeepNumber(e.amount)])
+    ], `Ozel_Plaka_${rentalPlateKey(plate)}_${ym}.xlsx`, 'Karne');
+  };
+
+  const exportPdf = async () => {
+    const pack = draft;
+    const lines = shownLines.length ? shownLines : masrafLines.map(e => ({
+      date: formatDateTR(e.date),
+      kind: masrafCategoryLabel(e.category),
+      title: e.title,
+      amount: expenseAmounts[e.id] != null ? expenseAmounts[e.id] : e.amount
+    }));
+    setPdfBusy(true);
+    try {
+      const blob = await htmlNodeToPdfBlob(specialPlatePdfMarkup({
+        plate,
+        monthLabel: yearMonthTrLabel(ym),
+        driver: driverCost.name,
+        draft: pack,
+        lines
+      }));
+      downloadBlob(blob, specialPlatePdfFileName(plate, ym));
+    } catch (err: any) {
+      alert('PDF hazırlanamadı: ' + (err.message || ''));
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const Row = ({ label, value, hint }: { label: string; value: number; hint?: string }) => (
+    <div className="flex justify-between gap-3 py-1.5 text-sm border-b border-slate-100">
+      <span className="text-slate-600">
+        {label}
+        {hint ? <span className="block text-[10px] text-slate-400 font-normal">{hint}</span> : null}
+      </span>
+      <span className="font-bold tabular-nums text-slate-900">{money(value)} ₺</span>
+    </div>
+  );
+
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-5 border-b border-slate-100 gap-4">
+        <div>
+          <h3 className="font-bold text-lg text-slate-900">Özel plaka rapor</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Kasa yok. Yakıt kesinti, HGS, şoför ve SSK kiralık/personel satırından; bakım–ceza–sigorta bir sonraki aydan.
+            Rapor öncesi tüm tutarlar düzeltilebilir. Saha bu sayfayı görmez.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700">
+            <Calendar className="w-4 h-4 text-[#009fe3]" />
+            <span>Ay</span>
+            <input type="month" value={ym} onChange={e => setYm(e.target.value)} className="bg-transparent outline-none font-bold" />
+          </label>
+          <select
+            value={plate}
+            onChange={e => setPlate(e.target.value)}
+            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold font-mono"
+          >
+            {settings.plates.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+          <p className="text-xs font-bold uppercase text-slate-500">Kiralıktan gelen</p>
+          {!snap.found && <p className="text-xs text-amber-700">Bu ay kiralık tablosunda bu plaka yok. Km ve yakıt 0 kalır; kira dönemden veya elle girilir.</p>}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="bg-slate-50 rounded-lg p-2">Km <b className="block text-sm tabular-nums">{money(snap.km)}</b></div>
+            <div className="bg-slate-50 rounded-lg p-2">Yakıt kesinti <b className="block text-sm tabular-nums">{money(snap.fuelCharge)} ₺</b></div>
+            <div className="bg-slate-50 rounded-lg p-2">Filo Sefer <b className="block text-sm tabular-nums">{money(snap.extraWork)} ₺</b></div>
+            <div className="bg-slate-50 rounded-lg p-2">HGS <b className="block text-sm tabular-nums">{money(snap.hgs)} ₺</b></div>
+            <div className="bg-slate-50 rounded-lg p-2">Uğrama <b className="block text-sm tabular-nums">{money(snap.visit)} ₺</b></div>
+            <div className="bg-slate-50 rounded-lg p-2">Dönem kira <b className="block text-sm tabular-nums">{period ? `${money(period.amount)} ₺` : 'yok'}</b></div>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Şoför: {driverCost.name || 'künyede yok'} · maaş {money(driverCost.base)} ₺ · prim {money(driverCost.bonus)} ₺ · SSK {money(driverCost.sgk)} ₺
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
+          <p className="text-xs font-bold uppercase text-amber-800">Rapor öncesi düzeltme</p>
+          <label className="block text-xs font-semibold text-slate-700">
+            Yemek kira
+            <PortalInput
+              value={rentText}
+              onChange={e => setRentText(e.target.value)}
+              commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Yakıt birim (KDV’siz)
+              <PortalInput
+                value={fuelUnitText}
+                onChange={e => setFuelUnitText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Yakıt % (öz mal, elle)
+              <PortalInput
+                value={fuelRateText}
+                onChange={e => setFuelRateText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <div className="col-span-2 rounded-lg bg-white border border-amber-200 px-3 py-2 text-xs text-slate-600">
+              Yakıt KDV’siz yemek
+              <b className="block text-sm tabular-nums text-slate-900">{money(draft.fuelIncome)} ₺</b>
+              <span className="text-[10px] text-slate-400">
+                {money(draft.km)} km × %{draft.fuelRate || 0} × {money(draft.fuelUnit)} (oran veya birim değişince yeniden hesaplanır)
+              </span>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Mazot (yakıt kesinti)
+              <PortalInput
+                value={mazotText}
+                onChange={e => setMazotText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              HGS
+              <PortalInput
+                value={hgsText}
+                onChange={e => setHgsText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Filo Sefer
+              <PortalInput
+                value={filoText}
+                onChange={e => setFiloText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Uğrama
+              <PortalInput
+                value={visitText}
+                onChange={e => setVisitText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Maaş
+              <PortalInput
+                value={maasText}
+                onChange={e => setMaasText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Ek prim
+              <PortalInput
+                value={primText}
+                onChange={e => setPrimText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              SSK
+              <PortalInput
+                value={sskText}
+                onChange={e => setSskText(e.target.value)}
+                commit="live"
+              className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={buildReport}
+            className="w-full px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
+          >
+            {shown ? 'Raporu güncelle' : 'Raporu oluştur'}
+          </button>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+        <p className="text-xs font-bold uppercase text-slate-500">
+          Araç masraf · {yearMonthTrLabel(ym)} / {yearMonthTrLabel(expenseYm)}
+        </p>
+        <p className="text-[11px] text-slate-400">
+          Bakım ve ceza sonraki aydan. Ödenmiş kasko, trafik sigortası, MTV ve muayene rapor ayı veya sonraki aydaysa alt listede durur.
+        </p>
+        {expenses.length === 0 && (
+          <p className="text-xs text-slate-400">Bu ayda plakalı bakım/ceza/sigorta faturası yok.</p>
+        )}
+        {expenses.map(e => (
+          <div key={e.id} className={`grid grid-cols-[7rem_7rem_1fr_8rem_auto] gap-2 items-center text-xs ${dropped.includes(e.id) ? 'opacity-40' : ''}`}>
+            <span className="tabular-nums text-slate-500">{formatDateTR(e.date)}</span>
+            <span className="text-slate-600">{masrafCategoryLabel(e.category)}</span>
+            <span className="truncate" title={e.title}>{e.title}</span>
+            <PortalInput
+              value={lineAmt[e.id] ?? moneyInputValue(e.amount)}
+              onChange={ev => setLineAmt(prev => ({ ...prev, [e.id]: ev.target.value }))}
+              commit="live"
+              className="px-2 py-1 border rounded-lg bg-white font-mono"
+              disabled={dropped.includes(e.id)}
+            />
+            <button
+              type="button"
+              className="text-rose-600 font-semibold whitespace-nowrap"
+              onClick={() => setDropped(prev => prev.includes(e.id) ? prev.filter(id => id !== e.id) : [...prev, e.id])}
+            >
+              {dropped.includes(e.id) ? 'Geri al' : 'Çıkar'}
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {canEdit && (
+        <div className="grid lg:grid-cols-2 gap-4 text-xs">
+          <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+            <p className="font-bold text-slate-700">6 aylık yemek kira</p>
+            {settings.rentPeriods.filter(p => rentalPlateKey(p.plate) === rentalPlateKey(plate)).map(p => (
+              <div key={p.id} className="flex justify-between items-center gap-2 py-1 border-b border-slate-100">
+                <span>{p.fromYm} → {p.toYm} · {money(p.amount)} ₺</span>
+                <button type="button" className="text-rose-600 font-semibold" onClick={() => persist(removeRentPeriod(settings, p.id))}>Sil</button>
+              </div>
+            ))}
+            <div className="grid grid-cols-3 gap-1 pt-1">
+              <input type="month" value={periodFrom} onChange={e => setPeriodFrom(e.target.value)} className="border rounded-lg px-2 py-1" />
+              <input type="month" value={periodTo} onChange={e => setPeriodTo(e.target.value)} className="border rounded-lg px-2 py-1" />
+              <PortalInput value={periodAmt} onChange={e => setPeriodAmt(e.target.value)} placeholder="Tutar" className="border rounded-lg px-2 py-1" />
+            </div>
+            <button
+              type="button"
+              className="text-[#009fe3] font-bold"
+              onClick={() => {
+                const amt = cleanNumber(periodAmt);
+                if (!periodFrom || !periodTo || amt <= 0) return;
+                persist(addRentPeriod(settings, { plate, fromYm: periodFrom, toYm: periodTo, amount: amt }));
+                setPeriodAmt('');
+              }}
+            >
+              Dönem ekle
+            </button>
+            <div className="pt-2 border-t border-slate-100">
+              <p className="font-bold text-slate-700 mb-1">Özel plaka listesi</p>
+              <div className="flex gap-2">
+                <PortalInput value={newPlate} onChange={e => setNewPlate(e.target.value)} placeholder="34 XXX 000" className="border rounded-lg px-2 py-1 flex-1 font-mono" />
+                <button
+                  type="button"
+                  className="text-[#009fe3] font-bold"
+                  onClick={() => {
+                    persist(addSpecialPlate(settings, newPlate));
+                    if (newPlate.trim()) setPlate(newPlate.trim().toUpperCase());
+                    setNewPlate('');
+                  }}
+                >
+                  Ekle
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+            <p className="font-bold text-slate-700">Elle ek masraf (opsiyonel)</p>
+            {fixed.map(c => (
+              <div key={c.id} className="flex justify-between items-center gap-2 py-1 border-b border-slate-100">
+                <span>{c.label} · {money(c.amount)} ₺</span>
+                <button type="button" className="text-rose-600 font-semibold" onClick={() => persist(removeFixedCost(settings, c.id))}>Sil</button>
+              </div>
+            ))}
+            <div className="grid grid-cols-2 gap-1 pt-1">
+              <PortalInput value={fixedLabel} onChange={e => setFixedLabel(e.target.value)} placeholder="Kalem adı" className="border rounded-lg px-2 py-1" />
+              <PortalInput value={fixedAmt} onChange={e => setFixedAmt(e.target.value)} placeholder="Aylık tutar" className="border rounded-lg px-2 py-1" />
+            </div>
+            <button
+              type="button"
+              className="text-[#009fe3] font-bold"
+              onClick={() => {
+                const amt = cleanNumber(fixedAmt);
+                if (!fixedLabel.trim() || amt <= 0) return;
+                persist(addFixedCost(settings, { plate, label: fixedLabel.trim(), amount: amt }));
+                setFixedLabel('');
+                setFixedAmt('');
+              }}
+            >
+              Sabit ekle
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shown && (
+        <div className="space-y-4">
+          <div className="flex justify-between items-center gap-2 flex-wrap">
+            <h4 className="font-black text-slate-900 font-mono text-lg">{plate} · {yearMonthTrLabel(ym)}</h4>
+            <div className="flex gap-2">
+              <button type="button" onClick={exportExcel} className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold flex items-center gap-1.5">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Excel
+              </button>
+              <button
+                type="button"
+                disabled={pdfBusy}
+                onClick={exportPdf}
+                className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                {pdfBusy ? 'PDF hazırlanıyor…' : 'PDF'}
+              </button>
+            </div>
+          </div>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-emerald-200 overflow-hidden">
+              <div className="bg-emerald-600 text-white text-xs font-bold px-3 py-2">GELİR</div>
+              <div className="p-3">
+                <Row label="Filo Sefer" value={view.filoKira} hint="Kiralık ek iş, düzeltilebilir" />
+                <Row label="Yemek kira" value={view.yemekKira} hint={view.rentSource === 'donem' ? '6 aylık dönem' : view.rentSource === 'elle' ? 'Elle düzeltildi' : 'Kiralık satır'} />
+                <Row label="Yakıt KDV’siz yemek" value={view.fuelIncome} hint={`${money(view.km)} km × %${view.fuelRate} × ${money(view.fuelUnit)}`} />
+                <Row label="Uğrama" value={view.visit} />
+                <Row label="Toplam KDV’siz" value={view.gelirNet} />
+                <Row label="KDV’li fatura" value={view.gelirKdvli} hint="%20" />
+              </div>
+            </div>
+            <div className="rounded-xl border border-rose-200 overflow-hidden">
+              <div className="bg-rose-600 text-white text-xs font-bold px-3 py-2">GİDER</div>
+              <div className="p-3">
+                <Row label="Maaş" value={view.maas} hint={driverCost.name || undefined} />
+                <Row label="Ek prim" value={view.prim} />
+                <Row label="SSK" value={view.ssk} />
+                <Row label="Mazot" value={view.mazot} hint="Kiralık yakıt kesinti" />
+                <Row label="Araç masraf" value={view.masraf} hint={yearMonthTrLabel(expenseYm)} />
+                {view.sabit > 0.009 ? <Row label="Elle ek" value={view.sabit} /> : null}
+                <Row label="HGS" value={view.hgs} hint="Kiralık satır" />
+                <Row label="Filo işletme payı" value={view.isletmePayi} hint="Filo Sefer × yakıt %" />
+                <Row label="Toplam gider" value={view.giderToplam} />
+              </div>
+            </div>
+          </div>
+          <div className={`rounded-xl px-4 py-3 font-black text-lg ${view.kalan >= 0 ? 'bg-cyan-50 text-cyan-900 border border-cyan-200' : 'bg-rose-50 text-rose-900 border border-rose-200'}`}>
+            Kalan {money(view.kalan)} ₺
+          </div>
+
+          <div className="overflow-x-auto">
+            <p className="text-xs font-bold uppercase text-slate-500 mb-2">Araç masraf · {yearMonthTrLabel(ym)} / {yearMonthTrLabel(expenseYm)}</p>
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
+                <tr>
+                  <th className="py-2 px-3">Tarih</th>
+                  <th className="py-2 px-3">Tür</th>
+                  <th className="py-2 px-3">Açıklama</th>
+                  <th className="py-2 px-3 text-right">Tutar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {shownLines.map((e, i) => (
+                  <tr key={`${e.title}-${i}`}>
+                    <td className="py-2 px-3 whitespace-nowrap">{e.date}</td>
+                    <td className="py-2 px-3">{e.kind}</td>
+                    <td className="py-2 px-3">{e.title}</td>
+                    <td className="py-2 px-3 text-right font-bold tabular-nums">{money(e.amount)} ₺</td>
+                  </tr>
+                ))}
+                {!shownLines.length && (
+                  <tr><td colSpan={4} className="py-6 text-center text-slate-400">{yearMonthTrLabel(expenseYm)} içinde plakalı bakım/ceza/sigorta yok.</td></tr>
+                )}
+              </tbody>
+            </table>
+            <p className="text-[11px] text-slate-400 mt-2">Mazot ve HGS kiralık satırdandır. Künye ÷ 12 yok.</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
