@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Camera, Plus, Trash2, X } from 'lucide-react';
 import { supabase } from './supabase';
 import PortalInput from './PortalInput';
-import { contractorKeysLooselyMatch, contractorRecordsMatch } from './contractorIdentity';
+import { contractorKeysLooselyMatch, contractorRecordsMatch, extractContractorName } from './contractorIdentity';
 import {
   amountMatchesExpected,
   expectedHakedisForName,
@@ -204,21 +204,35 @@ export default function GelenFaturalarPage({
     ).slice(0, 80);
   }, [cards, form.contractorName, selectedCard]);
 
+  const invoiceSerialKey = (raw: string) => {
+    const s = String(raw || '');
+    const head = s.split(/\s[-–—]\s/)[0];
+    const m = head.match(/[A-Za-z]{2,5}\d{8,}/);
+    return normalizeInvoiceKey(m ? m[0] : head);
+  };
+
   const duplicateInvoice = (invoiceNo: string, exceptId?: string) => {
-    const key = normalizeInvoiceKey(invoiceNo);
-    if (!key) return '';
+    const key = invoiceSerialKey(invoiceNo);
+    if (key.length < 10) return '';
+    const who = displayName;
+    const sameWho = (other: string) => !who || contractorRecordsMatch(who, other);
     const inDraft = (rows || []).find((r: any) =>
       r.status !== 'posted' &&
       String(r.id) !== String(exceptId || '') &&
-      normalizeInvoiceKey(r.invoice_no) === key
+      invoiceSerialKey(r.invoice_no) === key &&
+      sameWho(String(r.contractor_name || ''))
     );
-    if (inDraft) return 'Bu fatura no bekleyen listede var.';
+    if (inDraft) return `Bu fatura no bekleyen listede var (${inDraft.contractor_name}).`;
     const inBooks = (invoices || []).find((i: any) => {
       if (i.category !== 'subcontractor_invoice') return false;
-      const no = String(i.invoice_no || '').split(/\s[-–—]\s/)[0];
-      return normalizeInvoiceKey(no) === key;
+      if (invoiceSerialKey(i.invoice_no) !== key) return false;
+      const invWho = extractContractorName(String(i.invoice_no || '')) || String(i.supplier_name || '');
+      return sameWho(invWho);
     });
-    if (inBooks) return 'Bu fatura no hakedişte zaten işlenmiş.';
+    if (inBooks) {
+      const d = String(inBooks.issue_date || '').slice(0, 10);
+      return `Hakediş Faturaları’nda bu kişide var: ${inBooks.invoice_no}${d ? ` · ${d}` : ''}.`;
+    }
     return '';
   };
 
