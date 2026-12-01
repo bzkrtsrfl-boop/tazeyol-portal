@@ -1,0 +1,674 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
+import { supabase } from './supabase';
+import PortalInput from './PortalInput';
+import { contractorKeysLooselyMatch, contractorRecordsMatch } from './contractorIdentity';
+import {
+  amountMatchesExpected,
+  expectedHakedisForName,
+  grossFromNet,
+  normalizeInvoiceKey,
+  rememberedSendKind
+} from './incomingHakedis';
+import { formatMoneyTR, roundMoney } from './money';
+import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
+
+const LAST_DATE_KEY = 'tazeyol_incoming_last_date';
+
+function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function prevYearMonth() {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  const m = d.getMonth() + 1;
+  return `${d.getFullYear()}-${m < 10 ? '0' + m : m}`;
+}
+
+function ymLabel(ym: string) {
+  const months = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+  const [y, m] = String(ym || '').split('-').map(Number);
+  if (!y || !m) return ym || '';
+  return `${months[m - 1]} ${y}`;
+}
+
+function lastDate(): string {
+  try {
+    const s = sessionStorage.getItem(LAST_DATE_KEY);
+    if (s && /^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  } catch {
+    /* ignore */
+  }
+  return todayIso();
+}
+
+function rememberDate(d: string) {
+  try {
+    if (d) sessionStorage.setItem(LAST_DATE_KEY, d);
+  } catch {
+    /* ignore */
+  }
+}
+
+type Props = {
+  rows: any[];
+  subcontractors: any[];
+  invoices: any[];
+  rentals: any[];
+  trips: any[];
+  plates: any[];
+  canEdit: boolean;
+  cleanNumber: (v: any) => number;
+  onReload: () => Promise<void> | void;
+};
+
+export default function GelenFaturalarPage({
+  rows,
+  subcontractors,
+  invoices,
+  rentals,
+  trips,
+  plates,
+  canEdit,
+  cleanNumber,
+  onReload
+}: Props) {
+  const [ym, setYm] = useState(prevYearMonth);
+  const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState('');
+  const [sort, setSort] = useState<ColumnSort>({ field: 'name', dir: 'asc' });
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [newCardOpen, setNewCardOpen] = useState(false);
+  const [form, setForm] = useState({
+    contractorId: '',
+    contractorName: '',
+    taxNo: '',
+    invoiceNo: '',
+    issueDate: lastDate(),
+    netAmount: '',
+    sendKind: 'E-ARŞİV',
+    cardIban: '',
+    cardPhone: ''
+  });
+
+  const cards = useMemo(
+    () => [...(subcontractors || [])].sort((a, b) =>
+      String(a.name || a.company_name || '').localeCompare(String(b.name || b.company_name || ''), 'tr')
+    ),
+    [subcontractors]
+  );
+
+  const pending = useMemo(
+    () => (rows || []).filter((r: any) => r.status !== 'posted' && String(r.year_month || '').slice(0, 7) === ym),
+    [rows, ym]
+  );
+  const posted = useMemo(
+    () => (rows || []).filter((r: any) => r.status === 'posted' && String(r.year_month || '').slice(0, 7) === ym),
+    [rows, ym]
+  );
+
+  const nameOf = (c: any) => String(c?.name || c?.company_name || '').trim();
+
+  const selectedCard = cards.find((c: any) => String(c.id) === form.contractorId) || null;
+  const displayName = selectedCard ? nameOf(selectedCard) : form.contractorName.trim();
+
+  const expected = useMemo(
+    () => expectedHakedisForName(displayName, ym, rentals, trips, plates),
+    [displayName, ym, rentals, trips, plates]
+  );
+
+  const sendMemory = useMemo(
+    () => rememberedSendKind(displayName, form.contractorId, selectedCard, rows, invoices),
+    [displayName, form.contractorId, selectedCard, rows, invoices]
+  );
+
+  useEffect(() => {
+    setForm(f => {
+      if (sendMemory.locked) {
+        if (f.sendKind === 'E-FATURA') return f;
+        return { ...f, sendKind: 'E-FATURA' };
+      }
+      if (f.sendKind === sendMemory.kind) return f;
+      return { ...f, sendKind: sendMemory.kind };
+    });
+  }, [sendMemory.locked, sendMemory.kind, form.contractorId, displayName]);
+
+  const net = cleanNumber(form.netAmount);
+  const gross = grossFromNet(net);
+  const expectedOk = amountMatchesExpected(gross, expected);
+
+  const similarCards = useMemo(() => {
+    const n = form.contractorName.trim();
+    if (!newCardOpen || n.length < 4) return [];
+    return cards.filter((c: any) => contractorKeysLooselyMatch(n, nameOf(c))).slice(0, 5);
+  }, [newCardOpen, form.contractorName, cards]);
+
+  const pickCard = (c: any) => {
+    setNewCardOpen(false);
+    const mem = rememberedSendKind(nameOf(c), String(c.id), c, rows, invoices);
+    setForm(f => ({
+      ...f,
+      contractorId: String(c.id),
+      contractorName: nameOf(c),
+      taxNo: String(c.tax_no || ''),
+      sendKind: mem.kind
+    }));
+  };
+
+  const pickerCards = useMemo(() => {
+    const t = form.contractorName.trim().toLocaleLowerCase('tr-TR');
+    if (!t || selectedCard) return cards.slice(0, 80);
+    return cards.filter((c: any) =>
+      `${nameOf(c)} ${c.tax_no || ''}`.toLocaleLowerCase('tr-TR').includes(t)
+    ).slice(0, 80);
+  }, [cards, form.contractorName, selectedCard]);
+
+  const duplicateInvoice = (invoiceNo: string, exceptId?: string) => {
+    const key = normalizeInvoiceKey(invoiceNo);
+    if (!key) return '';
+    const inDraft = (rows || []).find((r: any) =>
+      r.status !== 'posted' &&
+      String(r.id) !== String(exceptId || '') &&
+      normalizeInvoiceKey(r.invoice_no) === key
+    );
+    if (inDraft) return 'Bu fatura no bekleyen listede var.';
+    const inBooks = (invoices || []).find((i: any) => {
+      if (i.category !== 'subcontractor_invoice') return false;
+      const no = String(i.invoice_no || '').split(/\s[-–—]\s/)[0];
+      return normalizeInvoiceKey(no) === key;
+    });
+    if (inBooks) return 'Bu fatura no hakedişte zaten işlenmiş.';
+    return '';
+  };
+
+  const saveCardIfNeeded = async () => {
+    if (form.contractorId && selectedCard) {
+      return { id: selectedCard.id, name: nameOf(selectedCard), tax_no: selectedCard.tax_no || form.taxNo };
+    }
+    const name = form.contractorName.trim();
+    if (!name) {
+      alert('Alt yüklenici seçin veya yeni kart açın.');
+      return null;
+    }
+    const hit = cards.find((c: any) => contractorRecordsMatch(name, nameOf(c)));
+    if (hit) return { id: hit.id, name: nameOf(hit), tax_no: hit.tax_no || form.taxNo };
+    if (!newCardOpen) {
+      alert('Listede yok. “Yeni kart” ile kaydedin.');
+      return null;
+    }
+    if (similarCards.length && !window.confirm(`${similarCards.map(c => nameOf(c)).join(', ')} kartına benziyor. Yine de yeni kart açılsın mı?`)) {
+      return null;
+    }
+    const payload: any = {
+      name,
+      tax_no: form.taxNo.trim() || null,
+      phone: form.cardPhone.trim() || null,
+      iban: (form.cardIban || '').replace(/\s+/g, '').toUpperCase() || null
+    };
+    const { data, error } = await supabase.from('subcontractors').insert([payload]).select('id, name, tax_no').single();
+    if (error) {
+      alert('Kart yazılamadı: ' + error.message);
+      return null;
+    }
+    return { id: data.id, name: data.name, tax_no: data.tax_no };
+  };
+
+  const saveRow = async () => {
+    if (!canEdit) return;
+    const invNo = form.invoiceNo.trim();
+    if (!invNo) {
+      alert('Fatura no yazın.');
+      return;
+    }
+    if (net <= 0) {
+      alert('KDV’siz tutar yazın.');
+      return;
+    }
+    const dup = duplicateInvoice(invNo);
+    if (dup && !window.confirm(`${dup} Yine de eklensin mi?`)) return;
+    setBusy(true);
+    try {
+      const card = await saveCardIfNeeded();
+      if (!card) return;
+      const issueDate = form.issueDate || todayIso();
+      const { error } = await supabase.from('incoming_hakedis').insert([{
+        year_month: ym,
+        contractor_id: card.id,
+        contractor_name: card.name,
+        tax_no: card.tax_no || form.taxNo || null,
+        invoice_no: invNo,
+        issue_date: issueDate,
+        net_amount: roundMoney(net),
+        gross_amount: gross,
+        send_kind: form.sendKind,
+        status: 'pending'
+      }]);
+      if (error) {
+        if (/incoming_hakedis|schema cache|does not exist/i.test(error.message || '')) {
+          alert('Tablo yok. Supabase SQL Editor’da setup_incoming_invoices.sql dosyasını bir kez Run deyin.');
+          return;
+        }
+        throw error;
+      }
+      if (form.sendKind === 'E-FATURA' && card.id) {
+        const up = await supabase.from('subcontractors').update({ send_kind: 'E-FATURA' }).eq('id', card.id);
+        if (up.error && /send_kind|schema cache|could not find/i.test(up.error.message || '')) {
+          /* kolon yoksa satır yine durur; SQL bir kez Run */
+        }
+      }
+      rememberDate(issueDate);
+      setForm(f => ({
+        ...f,
+        contractorId: String(card.id),
+        contractorName: card.name,
+        taxNo: String(card.tax_no || ''),
+        invoiceNo: '',
+        netAmount: '',
+        issueDate,
+        cardIban: '',
+        cardPhone: ''
+      }));
+      setNewCardOpen(false);
+      await onReload();
+    } catch (err: any) {
+      alert('Kayıt yazılamadı: ' + (err.message || err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeRow = async (id: string) => {
+    if (!canEdit) return;
+    if (!window.confirm('Bu bekleyen satır silinsin mi? Hakedişe işlenmemiş.')) return;
+    const { error } = await supabase.from('incoming_hakedis').delete().eq('id', id);
+    if (error) alert(error.message);
+    else await onReload();
+  };
+
+  const processMonth = async () => {
+    if (!canEdit) return;
+    if (!pending.length) {
+      alert('Bu ayda işlenecek bekleyen fatura yok.');
+      return;
+    }
+    const sum = pending.reduce((s: number, r: any) => s + Number(r.gross_amount || 0), 0);
+    if (!window.confirm(
+      `${ymLabel(ym)} · ${pending.length} fatura · ${formatMoneyTR(sum)}\n\nİşleme alınca Hakediş Faturaları’na 1 nci / 2 nci borç yazılır. Banka talimatına düşer. Emin misiniz?`
+    )) return;
+    setBusy(true);
+    try {
+      const existing = new Set(
+        (invoices || [])
+          .filter((i: any) => i.category === 'subcontractor_invoice')
+          .map((i: any) => normalizeInvoiceKey(String(i.invoice_no || '')))
+      );
+      let added = 0;
+      let skipped = 0;
+      for (const r of pending) {
+        const name = String(r.contractor_name || '').trim();
+        const invNo = String(r.invoice_no || '').trim();
+        const fullTitle = `${invNo} - ${name}`.trim();
+        const tot = roundMoney(r.gross_amount);
+        if (!invNo || !name || tot <= 0) continue;
+        const normKey = normalizeInvoiceKey(fullTitle);
+        if (existing.has(normKey) || existing.has(normalizeInvoiceKey(invNo))) {
+          skipped++;
+          await supabase.from('incoming_hakedis').update({ status: 'posted' }).eq('id', r.id);
+          continue;
+        }
+        const issue = String(r.issue_date || '').slice(0, 10) || `${ym}-01`;
+        const y = Number(issue.slice(0, 4));
+        const m = Number(issue.slice(5, 7));
+        const last = (yy: number, mm: number) => {
+          const day = new Date(yy, mm, 0).getDate();
+          const p = (n: number) => (n < 10 ? '0' + n : String(n));
+          return `${yy}-${p(mm)}-${p(day)}`;
+        };
+        const n1m = m === 12 ? 1 : m + 1;
+        const n1y = m === 12 ? y + 1 : y;
+        const n2m = n1m === 12 ? 1 : n1m + 1;
+        const n2y = n1m === 12 ? n1y + 1 : n1y;
+        const term1 = issue.startsWith('2026-09') ? '2026-10-26' : last(n1y, n1m);
+        const term2 = issue.startsWith('2026-09') ? '2026-11-05' : `${n2y}-${n2m < 10 ? '0' + n2m : n2m}-05`;
+        const t1 = roundMoney(tot / 2);
+        const t2 = roundMoney(tot - t1);
+        const { data, error } = await supabase.from('invoices').insert([{
+          invoice_no: fullTitle,
+          direction: 'incoming',
+          category: 'subcontractor_invoice',
+          total_amount: tot,
+          issue_date: issue,
+          due_date: term1,
+          term1_due_date: term1,
+          term1_amount: t1,
+          term1_status: 'unpaid',
+          term2_due_date: term2,
+          term2_amount: t2,
+          term2_status: 'unpaid',
+          status: 'unpaid'
+        }]).select('id').single();
+        if (error) throw error;
+        existing.add(normKey);
+        await supabase.from('incoming_hakedis').update({
+          status: 'posted',
+          posted_invoice_id: data?.id || null
+        }).eq('id', r.id);
+        added++;
+      }
+      alert(`İşlendi.\n• ${added} fatura hakedişe yazıldı.\n• ${skipped} zaten vardı, atlandı.`);
+      await onReload();
+    } catch (err: any) {
+      alert('İşleme alınamadı: ' + (err.message || err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pendingSum = pending.reduce((s: number, r: any) => s + Number(r.gross_amount || 0), 0);
+
+  const pendingView = useMemo(() => {
+    const t = q.trim().toLocaleLowerCase('tr-TR');
+    const filtered = t
+      ? pending.filter((r: any) => `${r.contractor_name} ${r.invoice_no}`.toLocaleLowerCase('tr-TR').includes(t))
+      : pending;
+    return sortByColumn(filtered, sort, {
+      name: r => String(r.contractor_name || ''),
+      no: r => String(r.invoice_no || ''),
+      date: r => String(r.issue_date || '').slice(0, 10),
+      net: r => Number(r.net_amount) || 0,
+      gross: r => Number(r.gross_amount) || 0,
+      send: r => String(r.send_kind || '')
+    });
+  }, [pending, q, sort]);
+
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 border-b border-slate-100">
+        <div>
+          <h3 className="font-bold text-lg text-slate-900">Gelen faturalar</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            PDF / html / fotoğraftan buraya yazın. Kayıt henüz borç değildir. Önceki ay ödemesi bitince “Listeyi işleme al” deyin.
+          </p>
+        </div>
+        <label className="flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700">
+          <span>Ay</span>
+          <input
+            type="month"
+            value={ym}
+            onChange={e => setYm(e.target.value)}
+            className="bg-transparent outline-none font-bold"
+          />
+        </label>
+      </div>
+
+      {canEdit && (
+        <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/60">
+          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{ymLabel(ym)} · yeni satır</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <label className="font-semibold sm:col-span-2 relative">
+              Alt yüklenici
+              <div className="mt-1 flex gap-1">
+                <input
+                  value={form.contractorName}
+                  onFocus={e => {
+                    e.target.select();
+                    setPickerOpen(true);
+                  }}
+                  onChange={e => {
+                    const v = e.target.value;
+                    const hit = cards.find((c: any) => nameOf(c) === v);
+                    setPickerOpen(true);
+                    setForm(f => ({
+                      ...f,
+                      contractorName: v,
+                      contractorId: hit ? String(hit.id) : '',
+                      taxNo: hit ? String(hit.tax_no || '') : ''
+                    }));
+                  }}
+                  onBlur={() => setTimeout(() => setPickerOpen(false), 180)}
+                  className="w-full px-2 py-1.5 border rounded-lg bg-white"
+                  placeholder="Yazın veya listeden seçin"
+                  autoComplete="off"
+                />
+                {form.contractorName ? (
+                  <button
+                    type="button"
+                    title="Seçimi temizle"
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => {
+                      setPickerOpen(true);
+                      setForm(f => ({ ...f, contractorId: '', contractorName: '', taxNo: '' }));
+                    }}
+                    className="px-2 rounded-lg border bg-white text-slate-500 hover:text-slate-800"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                ) : null}
+              </div>
+              {pickerOpen && (
+                <div className="absolute z-20 left-0 right-0 top-full mt-1 max-h-52 overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                  {pickerCards.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-slate-400">Eşleşen kart yok. Yeni kart açın.</div>
+                  ) : pickerCards.map((c: any) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => {
+                        pickCard(c);
+                        setPickerOpen(false);
+                      }}
+                      className={`w-full text-left px-3 py-1.5 hover:bg-blue-50 ${String(c.id) === form.contractorId ? 'bg-blue-50 font-bold' : ''}`}
+                    >
+                      {nameOf(c)}
+                      {rememberedSendKind(nameOf(c), String(c.id), c, rows, invoices).locked ? (
+                        <span className="ml-2 text-[10px] font-bold text-emerald-700">e-fatura</span>
+                      ) : (
+                        <span className="ml-2 text-[10px] text-slate-400">e-arşiv</span>
+                      )}
+                      {c.tax_no ? <span className="ml-2 text-[10px] text-slate-400 font-mono font-normal">{c.tax_no}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </label>
+            <label className="font-semibold">
+              Fatura no
+              <PortalInput
+                value={form.invoiceNo}
+                onChange={e => setForm(f => ({ ...f, invoiceNo: e.target.value }))}
+                className="mt-1 w-full px-2 py-1.5 border rounded-lg font-mono bg-white"
+                placeholder="GIB2026…"
+              />
+            </label>
+            <label className="font-semibold">
+              Tarih
+              <input
+                type="date"
+                value={form.issueDate}
+                onChange={e => setForm(f => ({ ...f, issueDate: e.target.value }))}
+                className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white"
+              />
+            </label>
+            <label className="font-semibold">
+              KDV’siz tutar
+              <PortalInput
+                value={form.netAmount}
+                onChange={e => setForm(f => ({ ...f, netAmount: e.target.value }))}
+                className="mt-1 w-full px-2 py-1.5 border rounded-lg font-bold bg-white"
+                inputMode="decimal"
+                placeholder="0,00"
+              />
+            </label>
+            <label className="font-semibold">
+              Ödenecek (KDV’li)
+              <div className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-slate-100 font-black tabular-nums">
+                {net > 0 ? formatMoneyTR(gross) : '—'}
+              </div>
+            </label>
+            <div className="font-semibold">
+              Gönderim
+              <div className="mt-1 grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  disabled={sendMemory.locked}
+                  title={sendMemory.locked ? 'Bu kişi e-fatura; e-arşive dönülmez' : 'E-arşiv'}
+                  onClick={() => { if (!sendMemory.locked) setForm(f => ({ ...f, sendKind: 'E-ARŞİV' })); }}
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold ${form.sendKind === 'E-ARŞİV' && !sendMemory.locked ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600'} ${sendMemory.locked ? 'opacity-40 cursor-not-allowed' : ''}`}
+                >
+                  E-arşiv
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm(f => ({ ...f, sendKind: 'E-FATURA' }))}
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold ${form.sendKind === 'E-FATURA' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600'}`}
+                >
+                  E-fatura
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1 font-normal">
+                {sendMemory.locked
+                  ? 'Geçmişi e-fatura. E-arşive çevrilemez.'
+                  : 'E-arşiv varsayılan. E-faturaya geçince bir daha e-arşiv olmaz.'}
+              </p>
+            </div>
+            <label className="font-semibold">
+              Vergi no
+              <PortalInput
+                value={form.taxNo}
+                onChange={e => setForm(f => ({ ...f, taxNo: e.target.value }))}
+                className="mt-1 w-full px-2 py-1.5 border rounded-lg font-mono bg-white"
+                disabled={!!selectedCard}
+              />
+            </label>
+          </div>
+
+          {displayName ? (
+            <div className={`text-[11px] rounded-lg px-3 py-2 ${expected.total > 0.009 ? (expectedOk ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900') : 'bg-white text-slate-500 border border-slate-200'}`}>
+              {expected.total > 0.009 ? (
+                <>
+                  Beklenen {ymLabel(ym)}: kiralık {formatMoneyTR(expected.rental)}
+                  {expected.filo > 0.009 ? ` · filo ${formatMoneyTR(expected.filo)}` : ''}
+                  {' '}· toplam {formatMoneyTR(expected.total)}
+                  {net > 0 && !expectedOk ? ' — faturadaki ödenecek buna yakın değil; yine de kaydedebilirsiniz.' : null}
+                </>
+              ) : (
+                <>Bu ay onaylı kiralık / filo mutabakatı bulunamadı. Tutarı faturadan yazın.</>
+              )}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setNewCardOpen(o => !o)}
+              className="text-xs font-semibold text-[#009fe3]"
+            >
+              {newCardOpen ? 'Kart formunu kapat' : 'Listede yok · yeni kart'}
+            </button>
+            <div className="flex-1" />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={saveRow}
+              className="px-4 py-2 rounded-xl bg-[#009fe3] hover:bg-[#0087c2] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <Plus className="w-4 h-4" /> Listeye ekle
+            </button>
+          </div>
+
+          {newCardOpen && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-white border border-dashed border-slate-300 rounded-xl p-3">
+              <label className="font-semibold">Unvan
+                <PortalInput value={form.contractorName} onChange={e => setForm(f => ({ ...f, contractorName: e.target.value, contractorId: '' }))} className="mt-1 w-full px-2 py-1.5 border rounded-lg" />
+              </label>
+              <label className="font-semibold">Vergi no
+                <PortalInput value={form.taxNo} onChange={e => setForm(f => ({ ...f, taxNo: e.target.value }))} className="mt-1 w-full px-2 py-1.5 border rounded-lg font-mono" />
+              </label>
+              <label className="font-semibold">IBAN (isteğe bağlı)
+                <PortalInput value={form.cardIban} onChange={e => setForm(f => ({ ...f, cardIban: e.target.value }))} className="mt-1 w-full px-2 py-1.5 border rounded-lg font-mono" />
+              </label>
+              {similarCards.length > 0 && (
+                <div className="sm:col-span-3 text-[11px] text-amber-800 bg-amber-50 rounded-lg px-2 py-1.5">
+                  Benzer kart: {similarCards.map((c: any) => (
+                    <button key={c.id} type="button" className="underline font-semibold mr-2" onClick={() => pickCard(c)}>{nameOf(c)}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-slate-800">
+          Bekleyen · {pending.length} fatura · {formatMoneyTR(pendingSum)}
+        </div>
+        {canEdit && (
+          <button
+            type="button"
+            disabled={busy || !pending.length}
+            onClick={processMonth}
+            className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50"
+          >
+            Listeyi işleme al
+          </button>
+        )}
+      </div>
+
+      <div className="relative w-full sm:w-72">
+        <PortalInput
+          commit="live"
+          value={q}
+          onChange={e => setQ(e.target.value)}
+          placeholder="Ada göre süz"
+          className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg"
+        />
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-slate-50 text-slate-500 font-bold uppercase">
+            <tr>
+              <SortTh label="Unvan" field="name" sort={sort} onSort={setSort} />
+              <SortTh label="Fatura no" field="no" sort={sort} onSort={setSort} />
+              <SortTh label="Tarih" field="date" sort={sort} onSort={setSort} firstDir="desc" />
+              <SortTh label="KDV’siz" field="net" sort={sort} onSort={setSort} align="right" firstDir="desc" />
+              <SortTh label="Ödenecek" field="gross" sort={sort} onSort={setSort} align="right" firstDir="desc" />
+              <SortTh label="Gönderim" field="send" sort={sort} onSort={setSort} />
+              {canEdit ? <th className="py-2 px-3" /> : null}
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {pendingView.map((r: any) => (
+              <tr key={r.id} className="hover:bg-slate-50">
+                <td className="py-2 px-3 font-semibold">{r.contractor_name}</td>
+                <td className="py-2 px-3 font-mono">{r.invoice_no}</td>
+                <td className="py-2 px-3">{String(r.issue_date || '').slice(0, 10)}</td>
+                <td className="py-2 px-3 text-right tabular-nums">{formatMoneyTR(r.net_amount)}</td>
+                <td className="py-2 px-3 text-right tabular-nums font-bold">{formatMoneyTR(r.gross_amount)}</td>
+                <td className="py-2 px-3">{r.send_kind}</td>
+                {canEdit ? (
+                  <td className="py-2 px-3 text-right">
+                    <button type="button" onClick={() => removeRow(r.id)} className="text-rose-600" title="Sil">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+            {pending.length === 0 && (
+              <tr><td colSpan={7} className="py-8 text-center text-slate-400">Bu ayda bekleyen fatura yok.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {posted.length > 0 && (
+        <p className="text-[11px] text-slate-400">Bu ay işlenmiş: {posted.length} fatura. Hakediş Faturaları ve banka listesinde görünür.</p>
+      )}
+    </div>
+  );
+}

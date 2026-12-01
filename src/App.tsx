@@ -42,7 +42,8 @@ import {
   Phone,
   Contact,
   Tag,
-  List
+  List,
+  Inbox
 } from 'lucide-react';
 import { supabase } from './supabase';
 import { fetchProfile, PORTAL_MODULES, ACCESS_PRESETS, normalizeGroups, normalizeAccess, roleCanView, needsFinanceData, displayAccess, moduleAccessLevel, type AccessLevel } from './auth';
@@ -118,6 +119,7 @@ import { formatMoneyTR, formatNumTR, moneyInputValue, roundMoney } from './money
 import { writeExcelAoa, excelKeepNumber } from './excelOut';
 import { inferVehicleChargeKind, stripVehicleChargeTags, vehicleChargeTag, type VehicleChargeKind } from './vehicleCharge';
 import MonthlyViewPage from './MonthlyViewPage';
+import GelenFaturalarPage from './GelenFaturalarPage';
 import SpecialPlateReportPage from './SpecialPlateReportPage';
 
 // KURUMSAL TAZEYOL LOGO + ERP BİLEŞENİ
@@ -486,7 +488,7 @@ function rentalFisMarkup(row: any) {
   const tazeyolSrc = `${origin}${co.tazeyolLogo}`;
   const alkanSrc = `${origin}${co.alkanLogo}`;
   return `
-  <div style="width:794px;min-height:1123px;padding:28px 40px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
+  <div style="width:794px;padding:22px 36px 18px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:14px">
       <img src="${tazeyolSrc}" alt="Tazeyol" style="height:52px;max-width:260px;object-fit:contain" />
       <img src="${alkanSrc}" alt="Alkan Nakliyat" style="height:52px;max-width:260px;object-fit:contain" />
@@ -511,7 +513,11 @@ function rentalFisMarkup(row: any) {
   </div>`;
 }
 
-async function htmlNodeToPdfBlob(html: string, orientation: 'portrait' | 'landscape' = 'portrait') {
+async function htmlNodeToPdfBlob(
+  html: string,
+  orientation: 'portrait' | 'landscape' = 'portrait',
+  fitOnePage = false
+) {
   const wrap = document.createElement('div');
   wrap.style.cssText = 'position:fixed;left:-14000px;top:0;z-index:-1;';
   wrap.innerHTML = html;
@@ -523,9 +529,17 @@ async function htmlNodeToPdfBlob(html: string, orientation: 'portrait' | 'landsc
   const pageW = orientation === 'landscape' ? 297 : 210;
   const pageH = orientation === 'landscape' ? 210 : 297;
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation });
-  const imgW = pageW;
-  const imgH = (canvas.height * pageW) / canvas.width;
+  let imgW = pageW;
+  let imgH = (canvas.height * pageW) / canvas.width;
   const img = canvas.toDataURL('image/png');
+  if (fitOnePage) {
+    if (imgH > pageH) {
+      imgW = (pageW * pageH) / imgH;
+      imgH = pageH;
+    }
+    doc.addImage(img, 'PNG', (pageW - imgW) / 2, 0, imgW, imgH);
+    return doc.output('blob');
+  }
   let y = 0;
   let first = true;
   while (y < imgH - 0.5) {
@@ -538,7 +552,7 @@ async function htmlNodeToPdfBlob(html: string, orientation: 'portrait' | 'landsc
 }
 
 async function buildRentalFisPdf(row: any) {
-  return htmlNodeToPdfBlob(rentalFisMarkup(row), 'portrait');
+  return htmlNodeToPdfBlob(rentalFisMarkup(row), 'portrait', true);
 }
 
 function profitabilityPdfMarkup(opts: {
@@ -1658,6 +1672,10 @@ export default function App() {
       return a === 'view' || a === 'edit';
     }
     if (mod === 'special_plate_report') return false;
+    if (mod === 'incoming_invoices') {
+      const a = moduleAccessLevel(portalAccess, 'subcontractors');
+      return a === 'view' || a === 'edit';
+    }
     const a = moduleAccessLevel(portalAccess, mod);
     return a === 'view' || a === 'edit';
   };
@@ -1665,6 +1683,7 @@ export default function App() {
     if (mod === 'users') return isAdmin;
     if (isAdmin) return true;
     if (isReporter) return false;
+    if (mod === 'incoming_invoices') return moduleAccessLevel(portalAccess, 'subcontractors') === 'edit';
     return moduleAccessLevel(portalAccess, mod) === 'edit';
   };
   const seesInspectionOverdueAlert = isAdmin || isReporter || (isSaha && canViewMod('payments'));
@@ -1672,7 +1691,7 @@ export default function App() {
 
     // 2. NAVİGASYON & TARİH FİLTRELERİ
  const [activeTab, setActiveTab] = useState<
-    'overview' | 'customers' | 'subcontractors' | 'sub_accounts' | 'sub_ibans' | 'sales_customers' | 'dis_alim' | 'employees' | 'fleet' | 'arac_filosu' | 'profitability' | 'collections' | 'credit_cards' | 'payments' | 'general_expenses' | 'monthly_view' | 'income_report' | 'special_plate_report' | 'plate_rentals' | 'rental_settlements' | 'trip_settlements' | 'hal_saha' | 'hal_saha_report' | 'users'
+    'overview' | 'customers' | 'subcontractors' | 'incoming_invoices' | 'sub_accounts' | 'sub_ibans' | 'sales_customers' | 'dis_alim' | 'employees' | 'fleet' | 'arac_filosu' | 'profitability' | 'collections' | 'credit_cards' | 'payments' | 'general_expenses' | 'monthly_view' | 'income_report' | 'special_plate_report' | 'plate_rentals' | 'rental_settlements' | 'trip_settlements' | 'hal_saha' | 'hal_saha_report' | 'users'
   >('overview');
 
   useEffect(() => {
@@ -1753,6 +1772,7 @@ export default function App() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
   };
   const [profitMonth, setProfitMonth] = useState(getPreviousYearMonth);
+  const [profitSort, setProfitSort] = useState<ColumnSort>({ field: 'plate', dir: 'asc' });
   const [profitPdfBusy, setProfitPdfBusy] = useState(false);
   const [incomePdfBusy, setIncomePdfBusy] = useState(false);
   const [monthlyInputRows, setMonthlyInputRows] = useState<any[]>([]);
@@ -1765,6 +1785,7 @@ export default function App() {
   const [dbCreditCards, setDbCreditCards] = useState<any[]>([]);
   const [dbSubcontractors, setDbSubcontractors] = useState<any[]>([]);
   const [dbSubcontractorsLedger, setDbSubcontractorsLedger] = useState<any[]>([]);
+  const [dbIncomingHakedis, setDbIncomingHakedis] = useState<any[]>([]);
   const [dbPaymentBatches, setDbPaymentBatches] = useState<any[]>([]);
   const [payingBatchId, setPayingBatchId] = useState<string | number | null>(null);
   const [dbAdvanceInstallments, setDbAdvanceInstallments] = useState<any[]>([]);
@@ -1910,6 +1931,7 @@ export default function App() {
         ccData,
         subData,
         ledgerData,
+        incomingHakedisData,
         empTxData,
         customerData,
         settingsData,
@@ -1939,19 +1961,20 @@ export default function App() {
         loadIf(want('credit_cards'), 'credit_cards', { column: 'due_date', ascending: true }),
         loadIf(want('subcontractors') || want('sub_accounts') || want('sub_ibans') || want('payments') || want('arac_filosu'), 'subcontractors', { column: 'name', ascending: true }),
         loadIf(want('sub_accounts'), 'subcontractor_ledger'),
+        loadIf(want('subcontractors') || want('payments'), 'incoming_hakedis', { column: 'created_at', ascending: false }),
         loadIf(want('employees') || want('profitability') || want('income_report'), 'employee_transactions', { column: 'created_at', ascending: false }),
         loadIf(want('customers') || want('sales_customers') || want('collections'), 'customers', { column: 'name', ascending: true }),
         loadIf(isAdmin || isReporter, 'app_settings'),
         loadIf(want('profitability') || want('trip_settlements'), 'vehicle_monthly_inputs'),
         loadIf(want('plate_rentals'), 'plate_rentals', { column: 'renewal_date', ascending: true }),
-        loadIf(want('rental_settlements') || want('profitability') || want('income_report'), 'rental_settlements', { column: 'year_month', ascending: false }),
+        loadIf(want('rental_settlements') || want('profitability') || want('income_report') || want('subcontractors'), 'rental_settlements', { column: 'year_month', ascending: false }),
         loadIf(want('rental_settlements'), 'rental_settlement_tariffs', { column: 'province', ascending: true }),
         loadIf(want('hal_saha'), 'hal_firms', { column: 'name', ascending: true }),
         loadIf(want('hal_saha'), 'hal_entries', { column: 'entry_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_handovers', { column: 'hand_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_plates', { column: 'sort_order', ascending: true }),
-        loadIf(want('trip_settlements'), 'trip_settlements', { column: 'year_month', ascending: false }),
-        loadIf(want('trip_settlements') || want('profitability'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
+        loadIf(want('trip_settlements') || want('subcontractors'), 'trip_settlements', { column: 'year_month', ascending: false }),
+        loadIf(want('trip_settlements') || want('profitability') || want('subcontractors'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
         loadIf(want('trip_settlements') || want('arac_filosu') || isAdmin, 'trip_filo_depots', { column: 'sort_order', ascending: true }),
         loadIf(want('arac_filosu') || want('profitability') || want('trip_settlements') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
         loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
@@ -1981,6 +2004,7 @@ export default function App() {
       setDbCreditCards(ccData);
       setDbSubcontractors(subData);
       setDbSubcontractorsLedger(ledgerData);
+      setDbIncomingHakedis(incomingHakedisData);
       setDbEmployeeTransactions(empTxData);
       setDbCustomers(customerData as Customer[]);
       setMonthlyInputRows(monthlyInputData);
@@ -2852,7 +2876,7 @@ export default function App() {
   const handleImportSubcontractorInvoicesSafe = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const normalizeKey = (text: string) =>
       (text || '').toLocaleLowerCase('tr-TR').replace(/[^a-z0-9]/g, '');
-    if (!isAdmin) return;
+    if (!canEditMod('subcontractors')) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -3329,6 +3353,25 @@ export default function App() {
       };
     });
   }, [dbVehicles, dbEmployees, dbEmployeeTransactions, dbInvoices, monthlyInputRows, profitMonth, sgkDriverAmount]);
+
+  const profitRowsView = useMemo(() => {
+    const getters: Record<string, (row: (typeof dbProfitability)[number]) => string | number> = {
+      type: r => r.vehicleType || '',
+      plate: r => r.plate_number || '',
+      driver: r => r.driver_name || '',
+      rev: r => r.invoice_rev,
+      fuel: r => r.fuel,
+      hgs: r => r.hgs,
+      payroll: r => r.payroll,
+      sgk: r => r.sgk,
+      fixed: r => r.fixed_monthly,
+      bakim: r => r.bakim,
+      net: r => r.netProfit
+    };
+    const on = dbProfitability.filter(p => p.included);
+    const off = dbProfitability.filter(p => !p.included);
+    return [...sortByColumn(on, profitSort, getters), ...sortByColumn(off, profitSort, getters)];
+  }, [dbProfitability, profitSort]);
 
   // Seçilen dönem satış cirosu
   const totalPeriodSalesRevenue = filteredInvoices
@@ -7372,6 +7415,7 @@ export default function App() {
     { id: 'customers', label: 'Müşteri Kartları', badge: dbCustomers.length, icon: Contact },
     { id: 'sales_customers', label: 'Satış Faturaları', badge: salesDetailedList.length, icon: TrendingUp },
     { id: 'dis_alim', label: 'Dış Alım Mutabakatı', badge: dbDisAlimLines.length, icon: FileSpreadsheet },
+    { id: 'incoming_invoices', label: 'Gelen faturalar', badge: dbIncomingHakedis.filter((r: any) => r.status !== 'posted').length, icon: Inbox },
     { id: 'subcontractors', label: 'Hakediş Faturaları', badge: dbInvoices.filter(i => i.category === 'subcontractor_invoice').length, icon: Users },
     { id: 'sub_accounts', label: 'Cari Kartları', badge: dbSubcontractors.length, icon: Building2 },
     { id: 'payments', label: 'Banka Ödeme Talimatı', icon: FileCheck2 },
@@ -7398,7 +7442,7 @@ export default function App() {
   const sidebarGroups = [
     { id: 'reports', label: 'Raporlar', itemIds: ['monthly_view', 'income_report', 'special_plate_report', 'profitability', 'dis_alim', 'hal_saha_report'] },
     { id: 'money', label: 'Para', itemIds: ['sales_customers', 'collections', 'customers', 'credit_cards', 'general_expenses'] },
-    { id: 'sub', label: 'Alt yüklenici', itemIds: ['subcontractors', 'sub_accounts', 'payments', 'sub_ibans', 'rental_settlements', 'trip_settlements'] },
+    { id: 'sub', label: 'Alt yüklenici', itemIds: ['incoming_invoices', 'subcontractors', 'payments', 'sub_accounts', 'sub_ibans', 'rental_settlements', 'trip_settlements'] },
     { id: 'fleet', label: 'Araç', itemIds: ['arac_filosu', 'fleet', 'plate_rentals'] },
     { id: 'hal', label: 'Hal saha', itemIds: ['hal_saha'] },
     { id: 'people', label: 'İnsan ve yetki', itemIds: ['employees', 'users'] }
@@ -7407,7 +7451,10 @@ export default function App() {
     items: g.itemIds
       .map(id => menuById[id])
       .filter(item => item && canViewMod(item.id))
-      .sort((a, b) => String(a.label).localeCompare(String(b.label), 'tr'))
+      .sort((a, b) => {
+        if (g.id === 'sub') return g.itemIds.indexOf(a.id) - g.itemIds.indexOf(b.id);
+        return String(a.label).localeCompare(String(b.label), 'tr');
+      })
   }))
     .sort((a, b) => a.label.localeCompare(b.label, 'tr'))
     .filter(g => g.items.length);
@@ -8455,6 +8502,20 @@ export default function App() {
         </div>
         )}
 
+        {activeTab === 'incoming_invoices' && canViewMod('incoming_invoices') && (
+          <GelenFaturalarPage
+            rows={dbIncomingHakedis}
+            subcontractors={dbSubcontractors}
+            invoices={dbInvoices}
+            rentals={dbRentalSettlements}
+            trips={dbTripSettlements}
+            plates={dbTripPlates}
+            canEdit={canEditMod('incoming_invoices')}
+            cleanNumber={cleanNumber}
+            onReload={loadPortalData}
+          />
+        )}
+
         {/* 3. ALT YÜKLENİCİ HAKEDİŞLERİ */}
         {activeTab === 'subcontractors' && (
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
@@ -8463,18 +8524,20 @@ export default function App() {
                 <h3 className="font-bold text-lg text-slate-900">Hakediş Faturaları</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Güncel açık borçlar. Ana ekrandaki ay seçimi bu listeyi daraltmaz. Avans mahsubu verildiği aydaki faturaya yazılır; kalan avans caridedir. Ödeme Banka Talimatı’ndan.</p>
               </div>
-              {isAdmin && (
+              {canEditMod('subcontractors') && (
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => goTab('incoming_invoices')}
+                    className="bg-[#009fe3] hover:bg-[#0087c2] text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition"
+                  >
+                    <Inbox className="w-4 h-4" /> Gelen faturalar
+                  </button>
                   <label className={`cursor-pointer ${isExcelUploading ? 'bg-slate-500 pointer-events-none opacity-80' : 'bg-slate-800 hover:bg-slate-900'} text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition`}>
               <FileUp className={`w-4 h-4 ${isExcelUploading ? 'animate-bounce' : ''}`} />
-              <span>{isExcelUploading ? 'Faturalar Güncelleniyor, Lütfen Bekleyin...' : 'Taşeron Fatura Exceli Yükle'}</span>
+              <span>{isExcelUploading ? 'Faturalar Güncelleniyor, Lütfen Bekleyin...' : 'Excel yedek yükle'}</span>
               <input type="file" accept=".xlsx, .xls" disabled={isExcelUploading} onChange={handleImportSubcontractorInvoicesSafe} className="hidden" />
             </label>
-                  <button 
-                    onClick={() => setIsManualSubInvoiceModalOpen(true)}
-                    className="bg-[#009fe3] hover:bg-[#0087c2] text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
-                    <Plus className="w-4 h-4" /> Manuel Hakediş Ekle
-                  </button>
                 </div>
               )}
             </div>
@@ -9817,24 +9880,21 @@ export default function App() {
                 <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
                   <tr>
                       <th className="py-3 px-3">Bu ay</th>
-                      <th className="py-3 px-3">Tip</th>
-                      <th className="py-3 px-3">Plaka</th>
-                      <th className="py-3 px-3">Şoför</th>
-                      <th className="py-3 px-3 text-right">Ciro</th>
-                      <th className="py-3 px-3 text-right">Yakıt</th>
-                      <th className="py-3 px-3 text-right">HGS (elle)</th>
-                      <th className="py-3 px-3 text-right">Maaş + prim</th>
-                      <th className="py-3 px-3 text-right">SGK</th>
-                      <th className="py-3 px-3 text-right">Sabit / ay</th>
-                      <th className="py-3 px-3 text-right">Bakım / ay</th>
-                      <th className="py-3 px-3 text-right">Net kâr</th>
+                      <SortTh className="py-3 px-3" label="Tip" field="type" sort={profitSort} onSort={setProfitSort} />
+                      <SortTh className="py-3 px-3" label="Plaka" field="plate" sort={profitSort} onSort={setProfitSort} />
+                      <SortTh className="py-3 px-3" label="Şoför" field="driver" sort={profitSort} onSort={setProfitSort} />
+                      <SortTh className="py-3 px-3" label="Ciro" field="rev" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="Yakıt" field="fuel" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="HGS (elle)" field="hgs" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="Maaş + prim" field="payroll" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="SGK" field="sgk" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="Sabit / ay" field="fixed" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="Bakım / ay" field="bakim" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="Net kâr" field="net" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                    {dbProfitability.map(item => {
-                      const stored = monthlyInputRows.find(
-                        r => String(r.plate_number).trim() === item.plate_number && r.year_month === profitMonth
-                      );
+                    {profitRowsView.map(item => {
                       const fmtInput = (n: number) => (n ? String(n) : '');
                       const fromFilo = alkanFiloPlateKeys(dbTripPlates).has(filoPlateKey(item.plate_number));
                     return (
@@ -9865,8 +9925,7 @@ export default function App() {
                             <PortalInput
                               type="text"
                               disabled={!isAdmin}
-                              defaultValue={fmtInput(item.invoice_rev)}
-                              key={`rev-${item.plate_number}-${profitMonth}-${stored?.updated_at || ''}`}
+                              value={fmtInput(item.invoice_rev)}
                               onBlur={e => saveMonthlyProfitInput(item.plate_number, 'invoice_rev', e.target.value)}
                               className="w-28 px-2 py-1 border border-slate-200 rounded text-right font-bold bg-white"
                             />
@@ -9881,8 +9940,7 @@ export default function App() {
                             <PortalInput
                               type="text"
                               disabled={!isAdmin}
-                              defaultValue={fmtInput(item.fuel)}
-                              key={`fuel-${item.plate_number}-${profitMonth}-${stored?.updated_at || ''}`}
+                              value={fmtInput(item.fuel)}
                               onBlur={e => saveMonthlyProfitInput(item.plate_number, 'fuel', e.target.value)}
                               className="w-24 px-2 py-1 border border-slate-200 rounded text-right bg-white"
                             />
@@ -9892,8 +9950,7 @@ export default function App() {
                             <PortalInput
                               type="text"
                               disabled={!isAdmin}
-                              defaultValue={fmtInput(item.hgs)}
-                              key={`hgs-${item.plate_number}-${profitMonth}-${stored?.updated_at || ''}`}
+                              value={fmtInput(item.hgs)}
                               onBlur={e => saveMonthlyProfitInput(item.plate_number, 'hgs', e.target.value)}
                               className="w-24 px-2 py-1 border border-slate-200 rounded text-right bg-white"
                             />
