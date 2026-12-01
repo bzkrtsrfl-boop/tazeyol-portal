@@ -13,6 +13,7 @@ import {
   type FiloDepotId
 } from './tripFilo';
 import { rentalPlateKey } from './rentalMath';
+import { formatPlateDisplay } from './aracFilo';
 
 type Props = {
   depot: FiloDepotId;
@@ -434,7 +435,7 @@ export default function TripSettlementsPage({
               <tbody className="divide-y">
                 {allPlatesAdmin.map((p: any) => (
                   <tr key={p.id} className={p.depot ? '' : 'bg-amber-50'}>
-                    <td className="py-2 px-3 font-mono font-bold">{p.plate}</td>
+                    <td className="py-2 px-3 font-mono font-bold">{formatPlateDisplay(p.plate)}</td>
                     <td className="py-2 px-3">{p.driver || '—'}</td>
                     <td className="py-2 px-3">{p.contractor_name}</td>
                     <td className="py-2 px-3">{p.depot ? labelOf(p.depot) : 'Atanmadı'}</td>
@@ -548,7 +549,7 @@ export default function TripSettlementsPage({
                             className={`cursor-pointer ${on ? 'bg-blue-50' : 'hover:bg-slate-50'}`}
                           >
                             <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {it.plate.plate}
+                              {formatPlateDisplay(it.plate.plate)}
                               {fuelFromUsPlates.has(rentalPlateKey(it.plate.plate)) && (
                                 fuelN < 0.009
                                   ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">yakıt yok</span>
@@ -580,7 +581,7 @@ export default function TripSettlementsPage({
                   <div className="flex justify-between gap-3">
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{labelOf(depot)}</div>
-                      <div className="font-mono font-black text-lg">{selected.plate.plate}</div>
+                      <div className="font-mono font-black text-lg">{formatPlateDisplay(selected.plate.plate)}</div>
                       <div className="text-sm font-semibold text-slate-700">{selected.plate.contractor_name}</div>
                       <div className="text-[11px] text-slate-500 mt-1">Şoför: {selected.plate.driver || '—'}</div>
                       {isAlkanContractor(selected.plate.contractor_name) && (

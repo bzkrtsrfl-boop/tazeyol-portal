@@ -11,7 +11,8 @@ import {
   aracVehicleCode,
   coolingLabel,
   defaultMutabakatForPrefix,
-  plateKeyArac
+  plateKeyArac,
+  formatPlateDisplay
 } from './aracFilo';
 import { filoDepotLabel, isFiloSharedDepot, mergeFiloDepots, type FiloDepot } from './tripFilo';
 import { RENTAL_WORK_GROUPS } from './rentalMath';
@@ -319,7 +320,7 @@ export default function AracFilosuPage({
     const g = groupsOf(v.id);
     setEditingId(v.id);
     setForm({
-      plate: v.plate || '',
+      plate: formatPlateDisplay(v.plate || ''),
       job_code: v.job_code || 'OM',
       place_code: v.place_code || 'FL',
       contractor_name: v.contractor_name || '',
@@ -367,7 +368,7 @@ export default function AracFilosuPage({
     }
     for (const depot of filoGroups) {
       const hit = mine.find((p: any) => p.depot === depot);
-      const payload = { plate: key, driver, contractor_name: contractor, depot, is_active: true };
+      const payload = { plate: formatPlateDisplay(plate), driver, contractor_name: contractor, depot, is_active: true };
       const q = hit
         ? supabase.from('trip_fleet_plates').update(payload).eq('id', hit.id)
         : supabase.from('trip_fleet_plates').insert([payload]);
@@ -380,7 +381,7 @@ export default function AracFilosuPage({
   const save = async () => {
     if (!canEdit) return;
     if (!editingId && !isAdmin) return;
-    const plate = plateKeyArac(form.plate);
+    const plate = formatPlateDisplay(form.plate);
     const contractor_name = form.contractor_name.trim();
     const brand = form.brand.trim();
     const model_name = form.model_name.trim();
@@ -748,7 +749,7 @@ export default function AracFilosuPage({
                 <tr key={v.id} className="hover:bg-slate-50">
                   <td className="py-2 px-3 font-mono font-bold">{v.vehicle_code || '—'}</td>
                   <td className="py-2 px-3 font-mono font-bold">
-                    {v.plate}
+                    {formatPlateDisplay(v.plate)}
                     {v.fuel_from_us ? <span className="ml-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded-full">Yakıt bizden</span> : null}
                   </td>
                   <td className="py-2 px-3">{v.vehicle_type}</td>
@@ -805,7 +806,14 @@ export default function AracFilosuPage({
                 </div>
               </div>
               <label className="font-semibold">Plaka
-                <input disabled={!isAdmin} value={form.plate} onChange={e => setForm({ ...form, plate: e.target.value })} className="mt-1 w-full px-2 py-1.5 border rounded-lg uppercase font-mono disabled:bg-slate-50" />
+                <input
+                  disabled={!isAdmin}
+                  value={form.plate}
+                  onChange={e => setForm({ ...form, plate: e.target.value.toLocaleUpperCase('tr-TR') })}
+                  onBlur={() => setForm(f => ({ ...f, plate: formatPlateDisplay(f.plate) }))}
+                  className="mt-1 w-full px-2 py-1.5 border rounded-lg uppercase font-mono disabled:bg-slate-50"
+                  placeholder="34 ROA 855"
+                />
               </label>
               <label className="font-semibold sm:col-span-2">Ruhsat sahibi (alt yüklenici)
                 <input list="arac-ruhsat" value={form.contractor_name} onChange={e => setForm({ ...form, contractor_name: e.target.value })} className="mt-1 w-full px-2 py-1.5 border rounded-lg" />

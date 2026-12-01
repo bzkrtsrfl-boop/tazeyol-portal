@@ -84,9 +84,11 @@ import {
   inferRentalWorkGroup,
   rentalRowGroup,
   rentalMonthlyRent,
+  rentalVisitMoney,
   rentalSettlementTotals,
   rentalFisFileName
 } from './rentalMath';
+import { formatPlateDisplay } from './aracFilo';
 import FleetPage from './FleetPage';
 import AracFilosuPage from './AracFilosuPage';
 import HalSahaPage from './HalSahaPage';
@@ -7217,8 +7219,21 @@ export default function App() {
       'KM',
       ...(meta.hasWorkDays ? ['Çalışma gün'] : []),
       meta.stopLabel,
+      meta.rentMode === 'daily' ? 'Günlük kira' : 'Aylık kira',
+      ...(meta.rentMode === 'daily' ? ['Aylık kira'] : []),
+      'Yakıt oran',
+      'Yakıt birim',
+      'Yakıt geliri',
+      'Uğrama primi',
       ...(meta.hasHgs ? ['HGS'] : []),
       'Ek iş',
+      'Yakıt kesintisi',
+      'Brüt',
+      'KDV',
+      'Tevkifat',
+      'Ödenecek',
+      '1. ödeme',
+      '2. ödeme',
       'Durum',
       'Kontrol'
     ];
@@ -7226,28 +7241,43 @@ export default function App() {
       const km = cleanNumber(r.total_km);
       const days = cleanNumber(r.work_days);
       const stops = cleanNumber(r.stop_count);
+      const t = r.totals || rentalSettlementTotals(r);
+      const monthly = rentalMonthlyRent(r);
       const gaps: string[] = [];
       if (km < 0.5) gaps.push('KM yok');
       if (meta.hasWorkDays && days < 0.5) gaps.push('gün yok');
       if (stops < 0.5) gaps.push(`${meta.stopLabel} yok`);
       const kontrol = gaps.length ? gaps.join(', ') : 'Tamam';
       return [
-        r.plate,
+        formatPlateDisplay(r.plate),
         r.contractor_name,
         r.province || r.region || '',
         excelKeepNumber(km),
         ...(meta.hasWorkDays ? [excelKeepNumber(days)] : []),
         excelKeepNumber(stops),
-        ...(meta.hasHgs ? [excelKeepNumber(cleanNumber(r.hgs))] : []),
-        excelKeepNumber(cleanNumber(r.extra_work)),
+        formatMoneyTR(cleanNumber(r.rent_amount)),
+        ...(meta.rentMode === 'daily' ? [formatMoneyTR(monthly)] : []),
+        excelKeepNumber(cleanNumber(r.fuel_rate)),
+        formatMoneyTR(cleanNumber(r.fuel_unit_price)),
+        formatMoneyTR(t.fuelIncome),
+        formatMoneyTR(rentalVisitMoney(r)),
+        ...(meta.hasHgs ? [formatMoneyTR(cleanNumber(r.hgs))] : []),
+        formatMoneyTR(cleanNumber(r.extra_work)),
+        formatMoneyTR(cleanNumber(r.fuel_charge)),
+        formatMoneyTR(t.brut),
+        formatMoneyTR(t.kdv),
+        formatMoneyTR(t.stoppage),
+        formatMoneyTR(t.payable),
+        formatMoneyTR(t.term1),
+        formatMoneyTR(t.term2),
         statusTr(String(r.status || 'draft')),
         kontrol
       ];
     });
     const missing = body.filter((row: any[]) => String(row[row.length - 1]) !== 'Tamam').length;
     writeExcelAoa([
-      ['Kiralık giriş kontrolü', rentalGroupLabel, yearMonthTrLabel(rentalSettlementMonth)],
-      [`${rows.length} araç · ${missing} satırda eksik giriş`],
+      ['Kiralık kontrol ve mutabakat rakamları', rentalGroupLabel, yearMonthTrLabel(rentalSettlementMonth)],
+      [`${rows.length} araç · ${missing} satırda eksik giriş · şoför itirazında bu listedeki tutarlara bakın`],
       [],
       headers,
       ...body
@@ -12821,7 +12851,7 @@ export default function App() {
                             )}
                             <tr onClick={() => openRentalEdit(r)} className={`cursor-pointer ${on ? 'bg-blue-50' : st === 'approved' ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}`}>
                               <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                {r.plate}
+                                {formatPlateDisplay(r.plate)}
                                 {fuelFromUsPlates.has(rentalPlateKey(r.plate)) && (
                                   cleanNumber(r.fuel_charge) < 0.009
                                     ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">yakıt yok</span>
@@ -12851,7 +12881,7 @@ export default function App() {
                     <div className="flex justify-between gap-3">
                       <div>
                         <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{rentalGroupLabel}</div>
-                        <div className="font-mono font-black text-lg">{rentalEditRow.plate}</div>
+                        <div className="font-mono font-black text-lg">{formatPlateDisplay(rentalEditRow.plate)}</div>
                         <div className="text-sm font-semibold text-slate-700">{rentalEditRow.contractor_name}</div>
                         <div className="text-[11px] text-slate-500 mt-1">
                           {meta.rentMode === 'daily'

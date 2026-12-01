@@ -69,5 +69,13 @@ export function coolingLabel(id: string) {
 }
 
 export function plateKeyArac(p: string) {
-  return String(p || '').toUpperCase().replace(/\s+/g, '');
+  return String(p || '').toLocaleUpperCase('tr-TR').replace(/\s+/g, '');
+}
+
+/** 34ROA855 → 34 ROA 855 (iki rakam, harfler, son rakamlar). */
+export function formatPlateDisplay(p: string) {
+  const raw = plateKeyArac(p);
+  const m = raw.match(/^(\d{2})([A-ZÇĞİÖŞÜ]+)(\d{2,4})$/);
+  if (!m) return raw;
+  return `${m[1]} ${m[2]} ${m[3]}`;
 }
