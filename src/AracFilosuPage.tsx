@@ -57,7 +57,7 @@ const emptyForm = {
   muavin_fee: ''
 };
 
-type SortKey = 'code' | 'plate' | 'type' | 'cooling' | 'brand' | 'wrap' | 'contractor' | 'driver' | 'groups';
+type SortKey = 'code' | 'plate' | 'type' | 'cooling' | 'brand' | 'wrap' | 'contractor' | 'driver' | 'groups' | 'muavin';
 
 function wrapText(v: any) {
   if (v.wrapping === 'yes') return String(v.wrapping_label || '').trim() || 'Var';
@@ -97,6 +97,7 @@ export default function AracFilosuPage({
   const [filterPlace, setFilterPlace] = useState('');
   const [filterType, setFilterType] = useState('');
   const [filterCool, setFilterCool] = useState('');
+  const [filterMuavinOnly, setFilterMuavinOnly] = useState(false);
   const [newJob, setNewJob] = useState({ code: '', label: '' });
   const [newPlace, setNewPlace] = useState({ code: '', label: '' });
   const [renameKind, setRenameKind] = useState<'job' | 'place'>('place');
@@ -163,6 +164,7 @@ export default function AracFilosuPage({
       if (filterPlace && v.place_code !== filterPlace) return false;
       if (filterType && v.vehicle_type !== filterType) return false;
       if (filterCool && v.cooling !== filterCool) return false;
+      if (filterMuavinOnly && !(Number(v.muavin_fee) > 0.009)) return false;
       const f = rowFields(v);
       if (!hit(f.code, col.code)) return false;
       if (!hit(f.plate, col.plate)) return false;
@@ -179,12 +181,13 @@ export default function AracFilosuPage({
     });
     const dir = sortDir === 'asc' ? 1 : -1;
     rows.sort((a, b) => {
+      if (sortKey === 'muavin') return ((Number(a.muavin_fee) || 0) - (Number(b.muavin_fee) || 0)) * dir;
       const fa = rowFields(a);
       const fb = rowFields(b);
-      return String(fa[sortKey] || '').localeCompare(String(fb[sortKey] || ''), 'tr', { numeric: true }) * dir;
+      return String((fa as any)[sortKey] || '').localeCompare(String((fb as any)[sortKey] || ''), 'tr', { numeric: true }) * dir;
     });
     return rows;
-  }, [vehicles, q, filterJob, filterPlace, filterType, filterCool, col, sortKey, sortDir, asgByVehicle, catalog]);
+  }, [vehicles, q, filterJob, filterPlace, filterType, filterCool, filterMuavinOnly, col, sortKey, sortDir, asgByVehicle, catalog]);
 
   const clickSort = (key: SortKey) => {
     if (sortKey === key) setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
@@ -217,6 +220,7 @@ export default function AracFilosuPage({
       'Araç Takip GSM': v.tracker_gsm || '',
       'Kamera ID': v.camera_id || '',
       'Kamera GSM': v.camera_gsm || '',
+      'Muavin ücreti': Number(v.muavin_fee) > 0.009 ? Number(v.muavin_fee) : '',
       Mutabakat: groupText(v.id),
       Filo: g.filo.map(labelFilo).join(', '),
       Kiralık: g.kiralik.map(labelKiralik).join(', ')
@@ -656,6 +660,13 @@ export default function AracFilosuPage({
           <option value="">Soğutma</option>
           {ARAC_COOLING.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
         </select>
+        <button
+          type="button"
+          onClick={() => { setFilterMuavinOnly(v => !v); if (!filterMuavinOnly) { setSortKey('muavin'); setSortDir('desc'); } }}
+          className={`px-2 py-1.5 rounded-lg border font-bold ${filterMuavinOnly ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}
+        >
+          Muavin olanlar ({(vehicles || []).filter((v: any) => Number(v.muavin_fee) > 0.009).length})
+        </button>
         <span className="text-slate-400 font-semibold ml-auto">Listede {listed.length} / {(vehicles || []).length} araç</span>
       </div>
 
@@ -726,6 +737,7 @@ export default function AracFilosuPage({
                 ['wrap', 'Giydirme'],
                 ['contractor', 'Ruhsat'],
                 ['driver', 'Şoför Adı'],
+                ['muavin', 'Muavin ₺'],
                 ['groups', 'Mutabakat']
               ] as [SortKey, string][]).map(([key, label]) => (
                 <th key={key} className="py-2 px-3 align-top min-w-[110px]">
@@ -742,6 +754,8 @@ export default function AracFilosuPage({
                       <option value="">Tümü</option>
                       {ARAC_COOLING.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
                     </select>
+                  ) : key === 'muavin' ? (
+                    <div className="mt-1 text-[10px] font-medium text-slate-400">Sırala</div>
                   ) : (
                     <input
                       value={(col as any)[key]}
@@ -776,6 +790,7 @@ export default function AracFilosuPage({
                   <td className="py-2 px-3">{wrapText(v)}</td>
                   <td className="py-2 px-3">{v.contractor_name || '—'}</td>
                   <td className="py-2 px-3">{v.driver_name || '—'}</td>
+                  <td className="py-2 px-3 text-right tabular-nums font-semibold">{Number(v.muavin_fee) > 0.009 ? Number(v.muavin_fee).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}</td>
                   <td className="py-2 px-3 text-[11px]">{tags.join(' · ') || 'Atanmadı'}</td>
                   {canEdit && (
                     <td className="py-2 px-3 text-right whitespace-nowrap">
@@ -793,7 +808,7 @@ export default function AracFilosuPage({
               );
             })}
             {!listed.length && (
-              <tr><td colSpan={10} className="py-8 text-center text-slate-400">Kayıt yok. setup_arac_filosu.sql çalıştırın veya plaka tanımlayın.</td></tr>
+              <tr><td colSpan={11} className="py-8 text-center text-slate-400">Kayıt yok. setup_arac_filosu.sql çalıştırın veya plaka tanımlayın.</td></tr>
             )}
           </tbody>
         </table>
@@ -953,7 +968,7 @@ export default function AracFilosuPage({
                 placeholder="Yoksa boş"
                 className="w-full px-2 py-1.5 rounded-lg border text-sm"
               />
-              <p className="text-[11px] text-slate-500">Plakaya özeldir; her ay kiralık mutabakata kopyalanır. Künyeden 0/boş yapınca durur. Ek işe karışmaz.</p>
+              <p className="text-[11px] text-slate-500">Sabit ücret. Her ay kiralık mutabakata kopyalanır; künyeden silince durur. Listeden “Muavin olanlar” ile sıralanır.</p>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setOpen(false)} className="px-3 py-2 rounded-xl border text-xs font-bold">Vazgeç</button>

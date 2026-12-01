@@ -1309,7 +1309,7 @@ export default function App() {
       stop_count: 0,
       visit_prime: 0,
       extra_work: 0,
-      muavin_fee: 0,
+      muavin_fee: muavinByPlate.get(rentalPlateKey(plate)) || 0,
       hgs: 0,
       fuel_charge: 0,
       notes: rentalSettlementForm.notes.trim() || null,
@@ -1596,7 +1596,7 @@ export default function App() {
       stop_count: stopCount,
       visit_prime: isAdmin && visitOverride > 0 ? visitOverride : stopCount * visitUnitOf(rentalEditRow),
       extra_work: parseLocaleNumber(rentalSettlementForm.extra_work),
-      muavin_fee: parseLocaleNumber(rentalSettlementForm.muavin_fee),
+      muavin_fee: isAdmin ? parseLocaleNumber(rentalSettlementForm.muavin_fee) : undefined,
       hgs: meta.hasHgs ? parseLocaleNumber(rentalSettlementForm.hgs) : 0,
       fuel_charge: isAdmin ? parseLocaleNumber(rentalSettlementForm.fuel_charge) : undefined,
       status: rentalEditRow.status === 'approved' ? 'approved' : (rentalEditRow.status === 'draft' ? 'submitted' : rentalEditRow.status)
@@ -1930,7 +1930,6 @@ export default function App() {
   const [rentalStatusFilter, setRentalStatusFilter] = useState<'all' | 'draft' | 'submitted' | 'approved'>('all');
   const [rentalContractorFilter, setRentalContractorFilter] = useState('');
   const [rentalFuelMissingOnly, setRentalFuelMissingOnly] = useState(false);
-  const [rentalMuavinMissingOnly, setRentalMuavinMissingOnly] = useState(false);
   const rentalSyncingRef = useRef(false);
   const [cashOpening, setCashOpening] = useState(CASH_BOOK_OPENING);
   const [cashOpeningAsOf, setCashOpeningAsOf] = useState(CASH_BOOK_START);
@@ -7096,10 +7095,6 @@ export default function App() {
           const fromUs = fuelFromUsPlates.has(rentalPlateKey(r.plate));
           if (!fromUs || cleanNumber(r.fuel_charge) > 0.009) return false;
         }
-        if (rentalMuavinMissingOnly) {
-          const due = muavinByPlate.get(rentalPlateKey(r.plate)) || 0;
-          if (due < 0.009 || cleanNumber(r.muavin_fee) > 0.009) return false;
-        }
         if (!term) return true;
         return `${r.plate} ${r.contractor_name} ${r.province || ''} ${r.region || ''} ${r.vehicle_type || ''}`.toLocaleLowerCase('tr-TR').includes(term);
       })
@@ -7109,7 +7104,7 @@ export default function App() {
         if (rentalListSort === 'amount') return (b.totals?.payable || 0) - (a.totals?.payable || 0);
         return String(a.contractor_name || '').localeCompare(String(b.contractor_name || ''), 'tr') || String(a.plate || '').localeCompare(String(b.plate || ''), 'tr');
       });
-  }, [dbRentalSettlements, rentalSettlementSearch, rentalSettlementMonth, rentalWorkGroup, rentalStatusFilter, rentalContractorFilter, rentalListSort, rentalFuelMissingOnly, rentalMuavinMissingOnly, fuelFromUsPlates, muavinByPlate, rentalVisitUnits]);
+  }, [dbRentalSettlements, rentalSettlementSearch, rentalSettlementMonth, rentalWorkGroup, rentalStatusFilter, rentalContractorFilter, rentalListSort, rentalFuelMissingOnly, fuelFromUsPlates, muavinByPlate, rentalVisitUnits]);
 
   const rentalGroupMonthRows = useMemo(() => {
     return (dbRentalSettlements || [])
@@ -7131,18 +7126,6 @@ export default function App() {
     });
     return { fromUs, missing };
   }, [rentalGroupMonthRows, fuelFromUsPlates]);
-
-  const rentalMuavinTrack = useMemo(() => {
-    let due = 0;
-    let missing = 0;
-    (rentalGroupMonthRows || []).forEach((r: any) => {
-      const fee = muavinByPlate.get(rentalPlateKey(r.plate)) || 0;
-      if (fee < 0.009) return;
-      due += 1;
-      if (cleanNumber(r.muavin_fee) < 0.009) missing += 1;
-    });
-    return { due, missing };
-  }, [rentalGroupMonthRows, muavinByPlate]);
 
   const rentalGroupSummary = useMemo(() => {
     return rentalGroupMonthRows.reduce((acc: any, r: any) => {
@@ -7373,7 +7356,7 @@ export default function App() {
             stop_count: 0,
             visit_prime: 0,
             extra_work: 0,
-            muavin_fee: 0,
+            muavin_fee: Number(v.muavin_fee) || 0,
             hgs: 0,
             fuel_charge: 0,
             notes: src?.notes || v.notes || null,
@@ -7450,8 +7433,25 @@ export default function App() {
       return;
     }
     const header = [['ARAÇ MUTABAKAT RAPORU', rentalGroupLabel, useRows[0].year_month], []];
+    const sum = {
+      rent: 0, km: 0, fuelIncome: 0, visit: 0, extra: 0, muavin: 0, hgs: 0, fuelCharge: 0,
+      brut: 0, kdv: 0, stoppage: 0, payable: 0, term1: 0, term2: 0
+    };
     const body = useRows.map((r: any) => {
       const t = r.totals || rentalRowTotals(r);
+      sum.rent = roundMoney(sum.rent + rentalMonthlyRent(r));
+      sum.fuelIncome = roundMoney(sum.fuelIncome + (t.fuelIncome || 0));
+      sum.visit = roundMoney(sum.visit + rentalVisitMoney(r));
+      sum.extra = roundMoney(sum.extra + (Number(r.extra_work) || 0));
+      sum.muavin = roundMoney(sum.muavin + (t.muavin || 0));
+      sum.hgs = roundMoney(sum.hgs + (Number(r.hgs) || 0));
+      sum.fuelCharge = roundMoney(sum.fuelCharge + (Number(r.fuel_charge) || 0));
+      sum.brut = roundMoney(sum.brut + (t.brut || 0));
+      sum.kdv = roundMoney(sum.kdv + (t.kdv || 0));
+      sum.stoppage = roundMoney(sum.stoppage + (t.stoppage || 0));
+      sum.payable = roundMoney(sum.payable + (t.payable || 0));
+      sum.term1 = roundMoney(sum.term1 + (t.term1 || 0));
+      sum.term2 = roundMoney(sum.term2 + (t.term2 || 0));
       return [
         r.plate,
         r.contractor_name,
@@ -7473,6 +7473,26 @@ export default function App() {
         t.term2
       ];
     });
+    body.push([
+      '',
+      'TOPLAM',
+      '',
+      sum.rent,
+      '',
+      '',
+      sum.fuelIncome,
+      sum.visit,
+      sum.extra,
+      sum.muavin,
+      sum.hgs,
+      sum.fuelCharge,
+      sum.brut,
+      sum.kdv,
+      sum.stoppage,
+      sum.payable,
+      sum.term1,
+      sum.term2
+    ]);
     writeExcelAoa([
       ...header,
       ['Plaka', 'Fatura kesen', 'Bölge', 'Kira', 'Yakıt oran', 'KM', 'Yakıt geliri', 'Uğrama primi', 'Ek iş', 'Muavin', 'HGS', 'Yakıt kesintisi', 'Brüt', 'KDV', 'Tevkifat', 'Ödenecek', '1. Ödeme', '2. Ödeme'],
@@ -7522,7 +7542,57 @@ export default function App() {
       'Durum',
       'Kontrol'
     ];
-    const body = rows.map((r: any) => {
+    const emptySum = () => ({
+      monthly: 0, fuelIncome: 0, visit: 0, hgs: 0, extra: 0, muavin: 0, fuelCharge: 0,
+      brut: 0, kdv: 0, stoppage: 0, payable: 0, term1: 0, term2: 0
+    });
+    const addSum = (s: any, r: any, t: any) => {
+      s.monthly = roundMoney(s.monthly + rentalMonthlyRent(r));
+      s.fuelIncome = roundMoney(s.fuelIncome + (t.fuelIncome || 0));
+      s.visit = roundMoney(s.visit + rentalVisitMoney(r));
+      s.hgs = roundMoney(s.hgs + (Number(r.hgs) || 0));
+      s.extra = roundMoney(s.extra + (Number(r.extra_work) || 0));
+      s.muavin = roundMoney(s.muavin + (t.muavin || 0));
+      s.fuelCharge = roundMoney(s.fuelCharge + (Number(r.fuel_charge) || 0));
+      s.brut = roundMoney(s.brut + (t.brut || 0));
+      s.kdv = roundMoney(s.kdv + (t.kdv || 0));
+      s.stoppage = roundMoney(s.stoppage + (t.stoppage || 0));
+      s.payable = roundMoney(s.payable + (t.payable || 0));
+      s.term1 = roundMoney(s.term1 + (t.term1 || 0));
+      s.term2 = roundMoney(s.term2 + (t.term2 || 0));
+    };
+    const sumRow = (label: string, s: any) => [
+      '',
+      label,
+      '',
+      '',
+      ...(meta.hasWorkDays ? [''] : []),
+      '',
+      meta.rentMode === 'daily' ? '' : formatMoneyTR(s.monthly),
+      ...(meta.rentMode === 'daily' ? [formatMoneyTR(s.monthly)] : []),
+      '',
+      '',
+      formatMoneyTR(s.fuelIncome),
+      formatMoneyTR(s.visit),
+      ...(meta.hasHgs ? [formatMoneyTR(s.hgs)] : []),
+      formatMoneyTR(s.extra),
+      formatMoneyTR(s.muavin),
+      formatMoneyTR(s.fuelCharge),
+      formatMoneyTR(s.brut),
+      formatMoneyTR(s.kdv),
+      formatMoneyTR(s.stoppage),
+      formatMoneyTR(s.payable),
+      formatMoneyTR(s.term1),
+      formatMoneyTR(s.term2),
+      '',
+      ''
+    ];
+    const body: any[] = [];
+    let groupName = '';
+    let groupSum = emptySum();
+    const grand = emptySum();
+    let missing = 0;
+    rows.forEach((r: any, idx: number) => {
       const km = cleanNumber(r.total_km);
       const days = cleanNumber(r.work_days);
       const stops = cleanNumber(r.stop_count);
@@ -7533,7 +7603,16 @@ export default function App() {
       if (meta.hasWorkDays && days < 0.5) gaps.push('gün yok');
       if (stops < 0.5) gaps.push(`${meta.stopLabel} yok`);
       const kontrol = gaps.length ? gaps.join(', ') : 'Tamam';
-      return [
+      if (kontrol !== 'Tamam') missing += 1;
+      const name = String(r.contractor_name || '');
+      if (idx > 0 && name !== groupName) {
+        body.push(sumRow(`Toplam · ${groupName || '—'}`, groupSum));
+        groupSum = emptySum();
+      }
+      groupName = name;
+      addSum(groupSum, r, t);
+      addSum(grand, r, t);
+      body.push([
         formatPlateDisplay(r.plate),
         r.contractor_name,
         r.province || r.region || '',
@@ -7558,9 +7637,10 @@ export default function App() {
         formatMoneyTR(t.term2),
         statusTr(String(r.status || 'draft')),
         kontrol
-      ];
+      ]);
     });
-    const missing = body.filter((row: any[]) => String(row[row.length - 1]) !== 'Tamam').length;
+    if (groupName) body.push(sumRow(`Toplam · ${groupName}`, groupSum));
+    body.push(sumRow('Genel toplam', grand));
     writeExcelAoa([
       ['Kiralık kontrol ve mutabakat rakamları', rentalGroupLabel, yearMonthTrLabel(rentalSettlementMonth)],
       [`${rows.length} araç · ${missing} satırda eksik giriş · şoför itirazında bu listedeki tutarlara bakın`],
@@ -13149,15 +13229,6 @@ export default function App() {
                       Yakıt bizden {rentalFuelTrack.fromUs} · eksik {rentalFuelTrack.missing}
                     </button>
                   )}
-                  {rentalMuavinTrack.due > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setRentalMuavinMissingOnly(v => !v)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${rentalMuavinMissingOnly ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-800 border-slate-200'}`}
-                    >
-                      Muavin {rentalMuavinTrack.due} · eksik {rentalMuavinTrack.missing}
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={handleDownloadRentalKontrolExcel}
@@ -13227,11 +13298,6 @@ export default function App() {
                                     ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">yakıt yok</span>
                                     : <span className="ml-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">işlendi</span>
                                 )}
-                                {muavinByPlate.has(rentalPlateKey(r.plate)) && (
-                                  cleanNumber(r.muavin_fee) < 0.009
-                                    ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">muavin yok</span>
-                                    : <span className="ml-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">muavin</span>
-                                )}
                               </td>
                               <td className="py-2 px-3 font-semibold text-slate-800">{r.contractor_name}<span className="block text-[10px] font-medium text-slate-400">{r.province || r.region}</span></td>
                               <td className="py-2 px-3 text-right tabular-nums">{kmTxt(r.total_km)}</td>
@@ -13278,31 +13344,8 @@ export default function App() {
                         <label className="block"><span className="text-[10px] font-bold text-slate-500">{meta.stopLabel}</span><PortalInput value={rentalSettlementForm.stop_count} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, stop_count: e.target.value, visit_prime: moneyInputValue(parseLocaleNumber(e.target.value) * unit) })} className={entryCls} inputMode="numeric" /></label>
                         {meta.hasHgs && <label className="block"><span className="text-[10px] font-bold text-slate-500">HGS ₺</span><PortalInput value={rentalSettlementForm.hgs} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, hgs: e.target.value })} className={entryCls} inputMode="decimal" /></label>}
                         <label className="block"><span className="text-[10px] font-bold text-slate-500">Ek iş ₺</span><PortalInput value={rentalSettlementForm.extra_work} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, extra_work: e.target.value })} onBlur={e => setRentalSettlementForm(f => ({ ...f, extra_work: moneyInputValue(e.target.value) }))} className={entryCls} inputMode="decimal" /></label>
-                        <label className="block">
-                          <span className="text-[10px] font-bold text-slate-500">
-                            Muavin ücreti ₺
-                            {(() => {
-                              const due = muavinByPlate.get(rentalPlateKey(rentalEditRow.plate)) || 0;
-                              const done = parseLocaleNumber(rentalSettlementForm.muavin_fee);
-                              if (due > 0.009 && done < 0.009) return ' · eksik';
-                              return '';
-                            })()}
-                          </span>
-                          <PortalInput
-                            value={rentalSettlementForm.muavin_fee}
-                            disabled={locked}
-                            onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, muavin_fee: e.target.value })}
-                            onBlur={e => setRentalSettlementForm(f => ({ ...f, muavin_fee: moneyInputValue(e.target.value) }))}
-                            className={(() => {
-                              const due = muavinByPlate.get(rentalPlateKey(rentalEditRow.plate)) || 0;
-                              const done = parseLocaleNumber(rentalSettlementForm.muavin_fee);
-                              return due > 0.009 && done < 0.009 ? `${entryCls} border-rose-300` : entryCls;
-                            })()}
-                            inputMode="decimal"
-                          />
-                        </label>
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-1">{meta.stopLabel} × {unit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * unit)} uğrama (otomatik). Muavin alt yüklenici geliridir; ek işe karışmaz.</p>
+                      <p className="text-[10px] text-slate-400 mt-1">{meta.stopLabel} × {unit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * unit)} uğrama (otomatik)</p>
                     </div>
                     {isAdmin && (
                       <div>
@@ -13318,6 +13361,18 @@ export default function App() {
                           <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt oranı</span><PortalInput value={rentalSettlementForm.fuel_rate} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_rate: e.target.value })} className={adminCls} inputMode="decimal" /></label>
                           <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt birim ₺</span><PortalInput value={rentalSettlementForm.fuel_unit_price} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_unit_price: e.target.value })} className={adminCls} inputMode="decimal" /></label>
                           <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt kesintisi ₺{fuelFromUsPlates.has(rentalPlateKey(rentalEditRow.plate)) && cleanNumber(rentalSettlementForm.fuel_charge) < 0.009 ? ' · eksik' : ''}</span><PortalInput value={rentalSettlementForm.fuel_charge} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_charge: e.target.value })} className={fuelFromUsPlates.has(rentalPlateKey(rentalEditRow.plate)) && cleanNumber(rentalSettlementForm.fuel_charge) < 0.009 ? `${adminCls} border-rose-300 bg-rose-50` : adminCls} inputMode="decimal" /></label>
+                          <label className="block">
+                            <span className="text-[10px] font-bold text-slate-500">Muavin ücreti ₺</span>
+                            <PortalInput
+                              value={rentalSettlementForm.muavin_fee}
+                              disabled={locked}
+                              onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, muavin_fee: e.target.value })}
+                              onBlur={e => setRentalSettlementForm(f => ({ ...f, muavin_fee: moneyInputValue(e.target.value) }))}
+                              className={adminCls}
+                              inputMode="decimal"
+                            />
+                            <span className="block text-[10px] text-slate-400 mt-0.5">Künyeden gelir; sabit. Bu ay özel değiştirilebilir.</span>
+                          </label>
                           <label className="block col-span-2"><span className="text-[10px] font-bold text-slate-500">Uğrama primi override ₺</span><PortalInput value={rentalSettlementForm.visit_prime} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, visit_prime: e.target.value })} className={adminCls} inputMode="decimal" /></label>
                         </div>
                       </div>
