@@ -41,8 +41,8 @@ export default function PortalMenu({
 }: Props) {
   const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState<Record<string, boolean>>({});
-  const [filoOpen, setFiloOpen] = useState(true);
-  const [rentalOpen, setRentalOpen] = useState(true);
+  const [filoOpen, setFiloOpen] = useState(false);
+  const [rentalOpen, setRentalOpen] = useState(false);
 
   const go = (id: string, extra?: { filoDepot?: string; rentalGroup?: string }) => {
     setOpen(false);

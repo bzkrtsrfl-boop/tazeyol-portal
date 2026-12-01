@@ -135,6 +135,7 @@ const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   advocate_consulting: 'Avukat / hukuk & danışmanlık',
   cargo_stationery: 'Kargo, noter & resmi evrak',
   hamaliye_labor: 'Hamaliye / Harcırah / İşçilik',
+  logistics_service: 'Lojistik Hizmeti Alımı',
   general_expense: 'Genel şirket masrafı',
   owner_personal: 'Şirket dışı harcama',
   maintenance: 'Tamir / bakım / servis',
@@ -182,6 +183,22 @@ function normalizeGiderTitle(no: string) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLocaleLowerCase('tr-TR');
+}
+
+function uniquifyExpenseTitle(base: string, invoices: any[], issueDate: string, amount: number, exceptId?: any) {
+  const taken = (title: string) =>
+    (invoices || []).some((i: any) =>
+      String(i.invoice_no || '').trim() === title && String(i.id) !== String(exceptId || '')
+    );
+  const start = String(base || '').trim() || 'Gider';
+  if (!taken(start)) return start;
+  const dated = `${start} · ${issueDate}`;
+  if (!taken(dated)) return dated;
+  const withAmt = `${dated} · ${amount}`;
+  if (!taken(withAmt)) return withAmt;
+  let n = 2;
+  while (taken(`${withAmt} (${n})`)) n += 1;
+  return `${withAmt} (${n})`;
 }
 
 function cleanPlateKey(p: string) {
@@ -1533,9 +1550,11 @@ export default function App() {
     }
     setDbRentalSettlements(prev => prev.map((r: any) => r.id === rentalEditRow.id ? { ...r, ...payload } : r));
     const unit = payload.fuel_unit_price;
+    const prevUnit = Number(rentalEditRow.fuel_unit_price) || 0;
+    const unitChanged = unit != null && Math.abs(Number(unit) - prevUnit) > 0.009;
     const ym = String(rentalEditRow.year_month || rentalSettlementMonth || '');
     const grp = rentalRowGroup(rentalEditRow) || rentalWorkGroup;
-    if (isAdmin && unit != null && Number(unit) > 0 && ym && grp) {
+    if (isAdmin && unitChanged && Number(unit) > 0 && ym && grp) {
       const peers = (dbRentalSettlements || []).filter((r: any) =>
         r.id !== rentalEditRow.id &&
         String(r.year_month || '') === ym &&
@@ -1836,6 +1855,7 @@ export default function App() {
   const [rentalListSort, setRentalListSort] = useState<'plate' | 'contractor' | 'status' | 'amount'>('contractor');
   const [rentalStatusFilter, setRentalStatusFilter] = useState<'all' | 'draft' | 'submitted' | 'approved'>('all');
   const [rentalContractorFilter, setRentalContractorFilter] = useState('');
+  const [rentalFuelMissingOnly, setRentalFuelMissingOnly] = useState(false);
   const rentalSyncingRef = useRef(false);
   const [cashOpening, setCashOpening] = useState(CASH_BOOK_OPENING);
   const [cashOpeningAsOf, setCashOpeningAsOf] = useState(CASH_BOOK_START);
@@ -1931,7 +1951,7 @@ export default function App() {
         loadIf(want('trip_settlements'), 'trip_settlements', { column: 'year_month', ascending: false }),
         loadIf(want('trip_settlements') || want('profitability'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
         loadIf(want('trip_settlements') || want('arac_filosu') || isAdmin, 'trip_filo_depots', { column: 'sort_order', ascending: true }),
-        loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
+        loadIf(want('arac_filosu') || want('profitability') || want('trip_settlements') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
         loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
         loadIf(want('arac_filosu') || isAdmin, 'fleet_code_jobs', { column: 'sort_order', ascending: true }),
         loadIf(want('arac_filosu') || isAdmin, 'fleet_code_places', { column: 'sort_order', ascending: true }),
@@ -4965,9 +4985,14 @@ export default function App() {
       if (!s) return 0;
       return new Date(s).getTime() || 0;
     };
+    const bookDay = (i: any) =>
+      sanitizeDate(i.category === 'traffic_fines' ? (i.due_date || i.issue_date) : i.issue_date);
     return (dbInvoices || [])
       .filter((i: any) => !skip.includes(i.category))
-      .filter((i: any) => isDateInRange(i.issue_date))
+      .filter((i: any) => {
+        if (expenseStatusFilter === 'unpaid') return true;
+        return isDateInRange(bookDay(i) || i.issue_date);
+      })
       .filter((i: any) => {
         if (expenseStatusFilter === 'unpaid') return i.status !== 'paid';
         if (expenseStatusFilter === 'paid') return i.status === 'paid';
@@ -4988,7 +5013,7 @@ export default function App() {
         } else if (expenseSortField === 'total_amount') {
           cmp = cleanNumber(a.total_amount) - cleanNumber(b.total_amount);
         } else {
-          cmp = parseDate(a.issue_date) - parseDate(b.issue_date);
+          cmp = parseDate(bookDay(a) || a.issue_date) - parseDate(bookDay(b) || b.issue_date);
         }
         return expenseSortOrder === 'asc' ? cmp : -cmp;
       });
@@ -5649,11 +5674,11 @@ export default function App() {
   const canEnterOverviewOutflow =
     canEditMod('general_expenses') || canEditMod('employees') || canEditMod('subcontractors');
 
-  const openNewExpenseFromOverview = () => {
+  const openNewExpenseFromOverview = (category = 'maintenance') => {
     setIsOutflowPickerOpen(false);
     setEditingExpenseId(null);
     setExpenseFormData({
-      category: 'maintenance',
+      category,
       companyName: '',
       plateNumber: '',
       vehicleCharge: '',
@@ -6170,16 +6195,17 @@ export default function App() {
         alert('Bu gider muayene, sigorta veya kasko mu? Plaka seçiliyse türü işaretleyin; İç Filo künyesine o sütuna yazılır.');
         return;
       }
-      let fullTitle = [invNo, desc].filter(Boolean).join(' - ');
-      if (chargeKind) fullTitle = `${fullTitle} ${vehicleChargeTag(chargeKind)}`.trim();
-      if (plateKey) fullTitle = `${fullTitle} [${plateKey}]`;
-      fullTitle = fullTitle.replace(/^\[KK\]\s*/i, '');
-      const paidByCard = expenseFormData.status === 'paid' && expenseFormData.paidSource === 'card';
-      if (paidByCard) fullTitle = `[KK] ${fullTitle}`;
       const issueDate = expenseFormData.issueDate;
       const dueDate = expenseFormData.status === 'unpaid' && expenseFormData.category !== 'traffic_fines'
         ? issueDate
         : (expenseFormData.dueDate || issueDate);
+      let fullTitle = [invNo, desc].filter(Boolean).join(' - ');
+      if (chargeKind) fullTitle = `${fullTitle} ${vehicleChargeTag(chargeKind)}`.trim();
+      if (plateKey) fullTitle = `${fullTitle} [${plateKey}]`;
+      fullTitle = fullTitle.replace(/^\[KK\]\s*/i, '');
+      fullTitle = uniquifyExpenseTitle(fullTitle, dbInvoices, issueDate, amt, editingExpenseId);
+      const paidByCard = expenseFormData.status === 'paid' && expenseFormData.paidSource === 'card';
+      if (paidByCard) fullTitle = `[KK] ${fullTitle}`;
       const payload: any = {
         invoice_no: fullTitle,
         direction: 'incoming',
@@ -6199,9 +6225,21 @@ export default function App() {
       };
 
       let { data: savedRow, error } = await saveExpense(payload);
-      if (error && /paid_source/i.test(error.message)) {
+      if (error && /paid_source/i.test(error.message || '')) {
         const { paid_source, ...fallback } = payload;
         const retry = await saveExpense(fallback);
+        savedRow = retry.data;
+        error = retry.error;
+      }
+      if (error && /duplicate|unique/i.test(error.message || '')) {
+        payload.invoice_no = uniquifyExpenseTitle(
+          `${fullTitle} · ${Date.now().toString(36)}`,
+          dbInvoices,
+          issueDate,
+          amt,
+          editingExpenseId
+        );
+        const retry = await saveExpense(payload);
         savedRow = retry.data;
         error = retry.error;
       }
@@ -6773,6 +6811,17 @@ export default function App() {
       .sort((a: any, b: any) => (a.days ?? 999) - (b.days ?? 999));
   }, [dbPlateRentals]);
 
+  const fuelFromUsPlates = useMemo(() => {
+    const s = new Set<string>();
+    (dbAracVehicles || []).forEach((v: any) => {
+      if (v?.fuel_from_us) {
+        const k = rentalPlateKey(v.plate);
+        if (k) s.add(k);
+      }
+    });
+    return s;
+  }, [dbAracVehicles]);
+
   const rentalSettlementRows = useMemo(() => {
     const term = rentalSettlementSearch.toLocaleLowerCase('tr-TR').trim();
     return (dbRentalSettlements || [])
@@ -6782,6 +6831,10 @@ export default function App() {
         if (rentalSettlementMonth && String(r.year_month || '') !== rentalSettlementMonth) return false;
         if (rentalStatusFilter !== 'all' && String(r.status || 'draft') !== rentalStatusFilter) return false;
         if (rentalContractorFilter && r.contractor_name !== rentalContractorFilter) return false;
+        if (rentalFuelMissingOnly) {
+          const fromUs = fuelFromUsPlates.has(rentalPlateKey(r.plate));
+          if (!fromUs || cleanNumber(r.fuel_charge) > 0.009) return false;
+        }
         if (!term) return true;
         return `${r.plate} ${r.contractor_name} ${r.province || ''} ${r.region || ''} ${r.vehicle_type || ''}`.toLocaleLowerCase('tr-TR').includes(term);
       })
@@ -6791,7 +6844,7 @@ export default function App() {
         if (rentalListSort === 'amount') return (b.totals?.payable || 0) - (a.totals?.payable || 0);
         return String(a.contractor_name || '').localeCompare(String(b.contractor_name || ''), 'tr') || String(a.plate || '').localeCompare(String(b.plate || ''), 'tr');
       });
-  }, [dbRentalSettlements, rentalSettlementSearch, rentalSettlementMonth, rentalWorkGroup, rentalStatusFilter, rentalContractorFilter, rentalListSort]);
+  }, [dbRentalSettlements, rentalSettlementSearch, rentalSettlementMonth, rentalWorkGroup, rentalStatusFilter, rentalContractorFilter, rentalListSort, rentalFuelMissingOnly, fuelFromUsPlates]);
 
   const rentalGroupMonthRows = useMemo(() => {
     return (dbRentalSettlements || [])
@@ -6802,6 +6855,17 @@ export default function App() {
       })
       .map((r: any) => ({ ...r, totals: rentalSettlementTotals(r) }));
   }, [dbRentalSettlements, rentalWorkGroup, rentalSettlementMonth]);
+
+  const rentalFuelTrack = useMemo(() => {
+    let fromUs = 0;
+    let missing = 0;
+    (rentalGroupMonthRows || []).forEach((r: any) => {
+      if (!fuelFromUsPlates.has(rentalPlateKey(r.plate))) return;
+      fromUs += 1;
+      if (cleanNumber(r.fuel_charge) < 0.009) missing += 1;
+    });
+    return { fromUs, missing };
+  }, [rentalGroupMonthRows, fuelFromUsPlates]);
 
   const rentalGroupSummary = useMemo(() => {
     return rentalGroupMonthRows.reduce((acc: any, r: any) => {
@@ -7128,6 +7192,66 @@ export default function App() {
       ['Plaka', 'Fatura kesen', 'Bölge', 'Kira', 'Yakıt oran', 'KM', 'Yakıt geliri', 'Uğrama primi', 'Ek iş', 'HGS', 'Yakıt kesintisi', 'Brüt', 'KDV', 'Tevkifat', 'Ödenecek', '1. Ödeme', '2. Ödeme'],
       ...body
     ], `Mutabakat_${contractorName}_${useRows[0].year_month || ''}.xlsx`, 'Mutabakat');
+  };
+
+  const handleDownloadRentalKontrolExcel = () => {
+    const meta = rentalGroupMeta(rentalWorkGroup);
+    const rows = [...(rentalGroupMonthRows || [])].sort(
+      (a: any, b: any) =>
+        String(a.contractor_name || '').localeCompare(String(b.contractor_name || ''), 'tr')
+        || String(a.plate || '').localeCompare(String(b.plate || ''), 'tr')
+    );
+    if (!rows.length) {
+      alert('Bu grup ve ayda satır yok.');
+      return;
+    }
+    const statusTr = (st: string) => {
+      if (st === 'approved') return 'Kilitli';
+      if (st === 'submitted') return 'Onay bekler';
+      return 'Giriş açık';
+    };
+    const headers = [
+      'Plaka',
+      'Fatura kesen',
+      'Bölge',
+      'KM',
+      ...(meta.hasWorkDays ? ['Çalışma gün'] : []),
+      meta.stopLabel,
+      ...(meta.hasHgs ? ['HGS'] : []),
+      'Ek iş',
+      'Durum',
+      'Kontrol'
+    ];
+    const body = rows.map((r: any) => {
+      const km = cleanNumber(r.total_km);
+      const days = cleanNumber(r.work_days);
+      const stops = cleanNumber(r.stop_count);
+      const gaps: string[] = [];
+      if (km < 0.5) gaps.push('KM yok');
+      if (meta.hasWorkDays && days < 0.5) gaps.push('gün yok');
+      if (stops < 0.5) gaps.push(`${meta.stopLabel} yok`);
+      const kontrol = gaps.length ? gaps.join(', ') : 'Tamam';
+      return [
+        r.plate,
+        r.contractor_name,
+        r.province || r.region || '',
+        excelKeepNumber(km),
+        ...(meta.hasWorkDays ? [excelKeepNumber(days)] : []),
+        excelKeepNumber(stops),
+        ...(meta.hasHgs ? [excelKeepNumber(cleanNumber(r.hgs))] : []),
+        excelKeepNumber(cleanNumber(r.extra_work)),
+        statusTr(String(r.status || 'draft')),
+        kontrol
+      ];
+    });
+    const missing = body.filter((row: any[]) => String(row[row.length - 1]) !== 'Tamam').length;
+    writeExcelAoa([
+      ['Kiralık giriş kontrolü', rentalGroupLabel, yearMonthTrLabel(rentalSettlementMonth)],
+      [`${rows.length} araç · ${missing} satırda eksik giriş`],
+      [],
+      headers,
+      ...body
+    ], `Kiralik_kontrol_${rentalWorkGroup}_${rentalSettlementMonth}.xlsx`, 'Kontrol');
   };
 
   // GİRİŞ EKRANI (AUTH)
@@ -9423,6 +9547,7 @@ export default function App() {
             depot={filoDepot}
             plates={dbTripPlates}
             rows={dbTripSettlements}
+            fleetVehicles={dbAracVehicles}
             isAdmin={isAdmin}
             canEditModule={canEditMod('trip_settlements')}
             role={currentUserRole}
@@ -10253,7 +10378,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-4 border-b border-slate-100 gap-4">
               <div>
                 <h3 className="font-bold text-lg text-slate-900">Genel Giderler & Tedarikçi Borçları</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Bakım, yedek parça, lastik, vergi, hamaliye/harcırah/işçilik ve fiili masraf dökümü.</p>
+                <p className="text-xs text-slate-500 mt-0.5">Ödenecekler tüm tarihler. Ödenenler ve tümü üstteki döneme bakar.</p>
               </div>
               {isAdmin && (
                 <button 
@@ -10298,6 +10423,7 @@ export default function App() {
                 className="w-full sm:w-56 text-xs px-3 py-2 border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:border-blue-500"
               >
                 <option value="all">Tüm gider türleri</option>
+                <option value="logistics_service">Lojistik Hizmeti Alımı</option>
                 <option value="hamaliye_labor">Hamaliye / Harcırah / İşçilik</option>
                 <option value="office_expense">Ofis & Kırtasiye</option>
                 <option value="rent_utility">Kira, elektrik, su</option>
@@ -10327,6 +10453,15 @@ export default function App() {
               </select>
             </div>
 
+            <div className="flex justify-between items-baseline gap-2">
+              <p className="text-xs font-bold uppercase text-slate-500">
+                {expenseStatusFilter === 'unpaid' ? 'Ödenecekler (tüm tarihler)' : 'Üstteki dönem'}
+              </p>
+              <p className="text-xs font-bold tabular-nums text-slate-700">
+                {visibleGeneralExpenses.reduce((s: number, i: any) => s + cleanNumber(i.total_amount), 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                <span className="font-medium text-slate-400"> · {visibleGeneralExpenses.length} kayıt</span>
+              </p>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
@@ -10371,7 +10506,7 @@ export default function App() {
                       </td>
                     </tr>
                   )}
-                  {visibleGeneralExpenses.map((item) => (
+                  {visibleGeneralExpenses.map((item: any) => (
                     <tr key={item.id} className="hover:bg-slate-50 transition">
                       <td className="py-3 px-4 font-medium text-slate-800">{item.invoice_no}</td>
                       <td className="py-3 px-4 text-slate-500">{expenseCategoryLabel(String(item.category || ''))}</td>
@@ -10996,9 +11131,9 @@ export default function App() {
             <p className="text-xs text-slate-500 mt-3 mb-3">Ne gireceğinizi seçin. Müşteri avansı buradan açılmaz.</p>
             <div className="space-y-2">
               {canEditMod('general_expenses') && (
-                <button type="button" onClick={openNewExpenseFromOverview} className="w-full text-left p-3 rounded-xl border border-slate-200 hover:bg-slate-50">
+                <button type="button" onClick={() => openNewExpenseFromOverview()} className="w-full text-left p-3 rounded-xl border border-slate-200 hover:bg-slate-50">
                   <span className="block font-bold text-slate-900 text-sm">Normal gider / e-fatura</span>
-                  <span className="text-[11px] text-slate-500">Ofis, filo, vergi… Kart veya kasa. Tedarikçi avansı varsa mahsup sorulur.</span>
+                  <span className="text-[11px] text-slate-500">Ofis, filo, lojistik, vergi… Kart veya kasa. Tedarikçi avansı varsa mahsup sorulur.</span>
                 </button>
               )}
               {canEditMod('general_expenses') && (
@@ -11302,6 +11437,7 @@ export default function App() {
               <option value="software_telecom">Yazılım, Bilişim & Araç Takip (Arvento vb.)</option>
               <option value="advocate_consulting">Avukat / Hukuk & Danışmanlık</option>
               <option value="cargo_stationery">Kargo, Noter & Resmi Evrak</option>
+              <option value="logistics_service">Lojistik Hizmeti Alımı</option>
               <option value="hamaliye_labor">Hamaliye / Harcırah / İşçilik</option>
               <option value="general_expense">Genel Şirket Masrafı (Diğer)</option>
             </optgroup>
@@ -12613,6 +12749,22 @@ export default function App() {
                     <option value="submitted">Onay bekler</option>
                     <option value="approved">Kilitli</option>
                   </select>
+                  {rentalFuelTrack.fromUs > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRentalFuelMissingOnly(v => !v)}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${rentalFuelMissingOnly ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-rose-800 border-rose-200'}`}
+                    >
+                      Yakıt bizden {rentalFuelTrack.fromUs} · eksik {rentalFuelTrack.missing}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadRentalKontrolExcel}
+                    className="px-2 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Excel’e aktar
+                  </button>
                   {(isAdmin || isReporter) && (
                     <>
                       <select value={rentalDownloadContractor} onChange={e => setRentalDownloadContractor(e.target.value)} className="px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold bg-white max-w-[160px]">
@@ -12668,7 +12820,14 @@ export default function App() {
                               <tr className="bg-slate-50"><td colSpan={7} className="py-1 px-3 text-[10px] font-bold tracking-wide text-slate-500">{r.contractor_name}</td></tr>
                             )}
                             <tr onClick={() => openRentalEdit(r)} className={`cursor-pointer ${on ? 'bg-blue-50' : st === 'approved' ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}`}>
-                              <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">{r.plate}</td>
+                              <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                {r.plate}
+                                {fuelFromUsPlates.has(rentalPlateKey(r.plate)) && (
+                                  cleanNumber(r.fuel_charge) < 0.009
+                                    ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">yakıt yok</span>
+                                    : <span className="ml-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">işlendi</span>
+                                )}
+                              </td>
                               <td className="py-2 px-3 font-semibold text-slate-800">{r.contractor_name}<span className="block text-[10px] font-medium text-slate-400">{r.province || r.region}</span></td>
                               <td className="py-2 px-3 text-right tabular-nums">{kmTxt(r.total_km)}</td>
                               {meta.hasWorkDays && <td className="py-2 px-3 text-right tabular-nums">{parseLocaleNumber(r.work_days)}</td>}
@@ -12730,7 +12889,7 @@ export default function App() {
                           </label>
                           <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt oranı</span><PortalInput value={rentalSettlementForm.fuel_rate} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_rate: e.target.value })} className={adminCls} inputMode="decimal" /></label>
                           <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt birim ₺</span><PortalInput value={rentalSettlementForm.fuel_unit_price} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_unit_price: e.target.value })} className={adminCls} inputMode="decimal" /></label>
-                          <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt kesintisi ₺</span><PortalInput value={rentalSettlementForm.fuel_charge} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_charge: e.target.value })} className={adminCls} inputMode="decimal" /></label>
+                          <label className="block"><span className="text-[10px] font-bold text-slate-500">Yakıt kesintisi ₺{fuelFromUsPlates.has(rentalPlateKey(rentalEditRow.plate)) && cleanNumber(rentalSettlementForm.fuel_charge) < 0.009 ? ' · eksik' : ''}</span><PortalInput value={rentalSettlementForm.fuel_charge} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, fuel_charge: e.target.value })} className={fuelFromUsPlates.has(rentalPlateKey(rentalEditRow.plate)) && cleanNumber(rentalSettlementForm.fuel_charge) < 0.009 ? `${adminCls} border-rose-300 bg-rose-50` : adminCls} inputMode="decimal" /></label>
                           <label className="block col-span-2"><span className="text-[10px] font-bold text-slate-500">Uğrama primi override ₺</span><PortalInput value={rentalSettlementForm.visit_prime} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, visit_prime: e.target.value })} className={adminCls} inputMode="decimal" /></label>
                         </div>
                       </div>

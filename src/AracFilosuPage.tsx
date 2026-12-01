@@ -51,7 +51,8 @@ const emptyForm = {
   wrapping_label: '',
   notes: '',
   filoGroups: [] as string[],
-  kiralikGroups: [] as string[]
+  kiralikGroups: [] as string[],
+  fuel_from_us: false
 };
 
 type SortKey = 'code' | 'plate' | 'type' | 'cooling' | 'brand' | 'wrap' | 'contractor' | 'driver' | 'groups';
@@ -340,7 +341,8 @@ export default function AracFilosuPage({
       wrapping_label: v.wrapping_label || '',
       notes: v.notes || '',
       filoGroups: g.filo,
-      kiralikGroups: g.kiralik
+      kiralikGroups: g.kiralik,
+      fuel_from_us: !!v.fuel_from_us
     });
     setOpen(true);
   };
@@ -435,6 +437,7 @@ export default function AracFilosuPage({
       wrapping,
       wrapping_label: wrapping_label || null,
       notes: form.notes.trim() || null,
+      fuel_from_us: !!form.fuel_from_us,
       updated_at: new Date().toISOString()
     };
     setBusy(true);
@@ -461,16 +464,30 @@ export default function AracFilosuPage({
             wrapping: payload.wrapping,
             wrapping_label: payload.wrapping_label,
             notes: payload.notes,
+            fuel_from_us: payload.fuel_from_us,
             updated_at: payload.updated_at
           };
-      const { error } = await supabase.from('fleet_vehicles').update(body).eq('id', editingId);
+      let { error } = await supabase.from('fleet_vehicles').update(body).eq('id', editingId);
+      if (error && /fuel_from_us/i.test(error.message || '')) {
+        const { fuel_from_us: _f, ...rest } = body;
+        const retry = await supabase.from('fleet_vehicles').update(rest).eq('id', editingId);
+        error = retry.error;
+        if (!error) alert('Künye yazıldı ama yakıt işareti durmadı. setup_fuel_from_us.sql dosyasını bir kez Run edin.');
+      }
       if (error) {
         setBusy(false);
         alert('Kayıt yazılamadı. setup_arac_filosu.sql çalıştırın.\n' + error.message);
         return;
       }
     } else {
-      const { data, error } = await supabase.from('fleet_vehicles').insert([payload]).select('id').single();
+      let { data, error } = await supabase.from('fleet_vehicles').insert([payload]).select('id').single();
+      if (error && /fuel_from_us/i.test(error.message || '')) {
+        const { fuel_from_us: _f, ...rest } = payload;
+        const retry = await supabase.from('fleet_vehicles').insert([rest]).select('id').single();
+        data = retry.data;
+        error = retry.error;
+        if (!error) alert('Künye yazıldı ama yakıt işareti durmadı. setup_fuel_from_us.sql dosyasını bir kez Run edin.');
+      }
       if (error || !data) {
         setBusy(false);
         alert('Kayıt yazılamadı. setup_arac_filosu.sql çalıştırın.\n' + (error?.message || ''));
@@ -730,7 +747,10 @@ export default function AracFilosuPage({
               return (
                 <tr key={v.id} className="hover:bg-slate-50">
                   <td className="py-2 px-3 font-mono font-bold">{v.vehicle_code || '—'}</td>
-                  <td className="py-2 px-3 font-mono font-bold">{v.plate}</td>
+                  <td className="py-2 px-3 font-mono font-bold">
+                    {v.plate}
+                    {v.fuel_from_us ? <span className="ml-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded-full">Yakıt bizden</span> : null}
+                  </td>
                   <td className="py-2 px-3">{v.vehicle_type}</td>
                   <td className="py-2 px-3">{coolingLabel(v.cooling)}</td>
                   <td className="py-2 px-3">{[v.brand, v.model_name, v.model_year].filter(Boolean).join(' ') || '—'}</td>
@@ -891,6 +911,12 @@ export default function AracFilosuPage({
                 ))}
               </div>
               <p className="text-[11px] text-slate-500">Hiç işaretlemeden Kaydet olur. İşaretlenen grup Filo veya kiralık listesine düşer.</p>
+              <div className="font-bold text-slate-600 pt-1">Yakıt</div>
+              <label className={`inline-flex items-center gap-2 px-2 py-1.5 rounded-lg border font-semibold ${canEdit ? 'cursor-pointer' : 'cursor-default opacity-80'} ${form.fuel_from_us ? 'bg-rose-600 text-white border-rose-600' : 'bg-white'}`}>
+                <input type="checkbox" className="hidden" disabled={!canEdit} checked={form.fuel_from_us} onChange={() => canEdit && setForm({ ...form, fuel_from_us: !form.fuel_from_us })} />
+                Yakıt bizden
+              </label>
+              <p className="text-[11px] text-slate-500">Filo ve kiralık listede bu ay yakıt işlenip işlenmediği bu işarete göre takip edilir.</p>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setOpen(false)} className="px-3 py-2 rounded-xl border text-xs font-bold">Vazgeç</button>

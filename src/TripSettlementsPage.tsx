@@ -12,11 +12,13 @@ import {
   type FiloDepot,
   type FiloDepotId
 } from './tripFilo';
+import { rentalPlateKey } from './rentalMath';
 
 type Props = {
   depot: FiloDepotId;
   plates: any[];
   rows: any[];
+  fleetVehicles?: any[];
   isAdmin: boolean;
   canEditModule: boolean;
   role: 'admin' | 'reporter' | 'saha' | null;
@@ -31,6 +33,7 @@ export default function TripSettlementsPage({
   depot,
   plates,
   rows,
+  fleetVehicles,
   isAdmin,
   canEditModule,
   role,
@@ -58,6 +61,7 @@ export default function TripSettlementsPage({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [contractorFilter, setContractorFilter] = useState('');
+  const [fuelMissingOnly, setFuelMissingOnly] = useState(false);
 
   useEffect(() => {
     setSelectedId(null);
@@ -72,6 +76,17 @@ export default function TripSettlementsPage({
     () => (plates || []).filter((p: any) => p.is_active !== false && p.depot === depot),
     [plates, depot]
   );
+
+  const fuelFromUsPlates = useMemo(() => {
+    const s = new Set<string>();
+    (fleetVehicles || []).forEach((v: any) => {
+      if (v?.fuel_from_us) {
+        const k = rentalPlateKey(v.plate);
+        if (k) s.add(k);
+      }
+    });
+    return s;
+  }, [fleetVehicles]);
 
   const monthByPlate = useMemo(() => {
     const map = new Map<string, any>();
@@ -102,11 +117,26 @@ export default function TripSettlementsPage({
     const term = search.trim().toLocaleUpperCase('tr-TR');
     return listed.filter(it => {
       if (contractorFilter && String(it.plate.contractor_name || '').trim() !== contractorFilter) return false;
+      if (fuelMissingOnly) {
+        const fromUs = fuelFromUsPlates.has(rentalPlateKey(it.plate.plate));
+        if (!fromUs || cleanNumber(it.row?.fuel_amount) > 0.009) return false;
+      }
       if (!term) return true;
       const blob = `${it.plate.plate || ''} ${it.plate.driver || ''} ${it.plate.contractor_name || ''}`.toLocaleUpperCase('tr-TR');
       return blob.includes(term);
     });
-  }, [listed, search, contractorFilter]);
+  }, [listed, search, contractorFilter, fuelMissingOnly, fuelFromUsPlates, cleanNumber]);
+
+  const fuelTrack = useMemo(() => {
+    let fromUs = 0;
+    let missing = 0;
+    listed.forEach(it => {
+      if (!fuelFromUsPlates.has(rentalPlateKey(it.plate.plate))) return;
+      fromUs += 1;
+      if (cleanNumber(it.row?.fuel_amount) < 0.009) missing += 1;
+    });
+    return { fromUs, missing };
+  }, [listed, fuelFromUsPlates, cleanNumber]);
 
   const groups = useMemo(() => {
     const map = new Map<string, typeof filtered>();
@@ -471,6 +501,15 @@ export default function TripSettlementsPage({
                   <option value="">Alt yüklenici</option>
                   {contractors.map(n => <option key={n} value={n}>{n}</option>)}
                 </select>
+                {fuelTrack.fromUs > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFuelMissingOnly(v => !v)}
+                    className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${fuelMissingOnly ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-rose-800 border-rose-200'}`}
+                  >
+                    Yakıt bizden {fuelTrack.fromUs} · eksik {fuelTrack.missing}
+                  </button>
+                )}
                 {isAdmin && (
                   <button type="button" onClick={() => setTab('tanim')} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">
                     Plaka ve depolar
@@ -508,7 +547,14 @@ export default function TripSettlementsPage({
                             onClick={() => setSelectedId(it.plate.id)}
                             className={`cursor-pointer ${on ? 'bg-blue-50' : 'hover:bg-slate-50'}`}
                           >
-                            <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">{it.plate.plate}</td>
+                            <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {it.plate.plate}
+                              {fuelFromUsPlates.has(rentalPlateKey(it.plate.plate)) && (
+                                fuelN < 0.009
+                                  ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">yakıt yok</span>
+                                  : <span className="ml-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">işlendi</span>
+                              )}
+                            </td>
                             <td className="py-2 px-3 font-semibold text-slate-800">
                               {it.plate.contractor_name}
                               <span className="block text-[10px] font-medium text-slate-400">{it.plate.driver || '—'}</span>
@@ -550,12 +596,12 @@ export default function TripSettlementsPage({
                     <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800 mb-2">Saha girişi</div>
                     <div className="grid grid-cols-1 gap-2">
                       <label className="block">
-                        <span className="text-[10px] font-bold text-slate-500">Yakıt ₺</span>
+                        <span className="text-[10px] font-bold text-slate-500">Yakıt ₺{fuelFromUsPlates.has(rentalPlateKey(selected.plate.plate)) && cleanNumber(valFor(selectedKey, 'fuel', selected.row)) < 0.009 ? ' · eksik' : ''}</span>
                         <input
                           value={valFor(selectedKey, 'fuel', selected.row)}
                           disabled={!canWriteMonth}
                           onChange={e => setDrafts(prev => ({ ...prev, [selectedKey]: { fuel: e.target.value, total: prev[selectedKey]?.total ?? valFor(selectedKey, 'total', selected.row) } }))}
-                          className={entryCls}
+                          className={fuelFromUsPlates.has(rentalPlateKey(selected.plate.plate)) && cleanNumber(valFor(selectedKey, 'fuel', selected.row)) < 0.009 ? `${entryCls} border-rose-300 bg-rose-50` : entryCls}
                           inputMode="decimal"
                         />
                       </label>

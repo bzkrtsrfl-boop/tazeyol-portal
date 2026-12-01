@@ -28,6 +28,7 @@ const CAT_LABELS: Record<string, string> = {
   advocate_consulting: 'Avukat / hukuk & danışmanlık',
   cargo_stationery: 'Kargo, noter & resmi evrak',
   hamaliye_labor: 'Hamaliye / Harcırah / İşçilik',
+  logistics_service: 'Lojistik Hizmeti Alımı',
   general_expense: 'Genel şirket masrafı',
   owner_personal: 'Şirket dışı harcama',
   maintenance: 'Tamir / bakım / servis',

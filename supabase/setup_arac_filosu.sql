@@ -65,6 +65,7 @@ create unique index if not exists fleet_vehicles_plate_uidx
   on public.fleet_vehicles (lower(replace(trim(plate), ' ', '')));
 create unique index if not exists fleet_vehicles_code_uidx
   on public.fleet_vehicles (vehicle_code) where vehicle_code is not null and vehicle_code <> '';
+alter table public.fleet_vehicles add column if not exists fuel_from_us boolean not null default false;
 
 create table if not exists public.fleet_vehicle_assignments (
   id uuid primary key default gen_random_uuid(),
