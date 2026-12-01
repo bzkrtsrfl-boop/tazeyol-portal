@@ -7434,12 +7434,12 @@ export default function App() {
     }
     const header = [['ARAÇ MUTABAKAT RAPORU', rentalGroupLabel, useRows[0].year_month], []];
     const sum = {
-      rent: 0, km: 0, fuelIncome: 0, visit: 0, extra: 0, muavin: 0, hgs: 0, fuelCharge: 0,
+      rent: 0, fuelIncome: 0, visit: 0, extra: 0, muavin: 0, hgs: 0, fuelCharge: 0,
       brut: 0, kdv: 0, stoppage: 0, payable: 0, term1: 0, term2: 0
     };
     const body = useRows.map((r: any) => {
       const t = r.totals || rentalRowTotals(r);
-      sum.rent = roundMoney(sum.rent + rentalMonthlyRent(r));
+      sum.rent = roundMoney(sum.rent + cleanNumber(r.rent_amount));
       sum.fuelIncome = roundMoney(sum.fuelIncome + (t.fuelIncome || 0));
       sum.visit = roundMoney(sum.visit + rentalVisitMoney(r));
       sum.extra = roundMoney(sum.extra + (Number(r.extra_work) || 0));
@@ -7543,11 +7543,13 @@ export default function App() {
       'Kontrol'
     ];
     const emptySum = () => ({
-      monthly: 0, fuelIncome: 0, visit: 0, hgs: 0, extra: 0, muavin: 0, fuelCharge: 0,
+      rentShown: 0, monthly: 0, unit: 0, fuelIncome: 0, visit: 0, hgs: 0, extra: 0, muavin: 0, fuelCharge: 0,
       brut: 0, kdv: 0, stoppage: 0, payable: 0, term1: 0, term2: 0
     });
     const addSum = (s: any, r: any, t: any) => {
+      s.rentShown = roundMoney(s.rentShown + cleanNumber(r.rent_amount));
       s.monthly = roundMoney(s.monthly + rentalMonthlyRent(r));
+      s.unit = roundMoney(s.unit + cleanNumber(r.fuel_unit_price));
       s.fuelIncome = roundMoney(s.fuelIncome + (t.fuelIncome || 0));
       s.visit = roundMoney(s.visit + rentalVisitMoney(r));
       s.hgs = roundMoney(s.hgs + (Number(r.hgs) || 0));
@@ -7568,10 +7570,10 @@ export default function App() {
       '',
       ...(meta.hasWorkDays ? [''] : []),
       '',
-      meta.rentMode === 'daily' ? '' : formatMoneyTR(s.monthly),
+      formatMoneyTR(s.rentShown),
       ...(meta.rentMode === 'daily' ? [formatMoneyTR(s.monthly)] : []),
       '',
-      '',
+      formatMoneyTR(s.unit),
       formatMoneyTR(s.fuelIncome),
       formatMoneyTR(s.visit),
       ...(meta.hasHgs ? [formatMoneyTR(s.hgs)] : []),
