@@ -4,15 +4,17 @@ import { supabase } from './supabase';
 import PortalInput from './PortalInput';
 import { contractorKeysLooselyMatch, contractorRecordsMatch, extractContractorName } from './contractorIdentity';
 import {
-  amountMatchesExpected,
   expectedHakedisForName,
   grossFromNet,
+  matchExpectedLines,
+  netFromGross,
   normalizeInvoiceKey,
   rememberedSendKind
 } from './incomingHakedis';
-import { formatMoneyTR, roundMoney } from './money';
+import { formatMoneyAmountTR, formatMoneyTR, roundMoney } from './money';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
 import { matchScanCard, scanIncomingFile } from './incomingScan';
+import { previousYearMonth } from './disAlim';
 
 const LAST_DATE_KEY = 'tazeyol_incoming_last_date';
 
@@ -60,6 +62,7 @@ type Props = {
   rentals: any[];
   trips: any[];
   plates: any[];
+  plateRentals?: any[];
   canEdit: boolean;
   cleanNumber: (v: any) => number;
   onReload: () => Promise<void> | void;
@@ -72,6 +75,7 @@ export default function GelenFaturalarPage({
   rentals,
   trips,
   plates,
+  plateRentals = [],
   canEdit,
   cleanNumber,
   onReload
@@ -117,9 +121,16 @@ export default function GelenFaturalarPage({
   const selectedCard = cards.find((c: any) => String(c.id) === form.contractorId) || null;
   const displayName = selectedCard ? nameOf(selectedCard) : form.contractorName.trim();
 
+  const expectedNames = useMemo(() => {
+    const n = [displayName, selectedCard?.name, selectedCard?.company_name]
+      .map((s: any) => String(s || '').trim())
+      .filter(Boolean);
+    return [...new Set(n)];
+  }, [displayName, selectedCard]);
+
   const expected = useMemo(
-    () => expectedHakedisForName(displayName, ym, rentals, trips, plates),
-    [displayName, ym, rentals, trips, plates]
+    () => expectedHakedisForName(expectedNames, ym, rentals, trips, plates, plateRentals),
+    [expectedNames, ym, rentals, trips, plates, plateRentals]
   );
 
   const sendMemory = useMemo(
@@ -140,7 +151,8 @@ export default function GelenFaturalarPage({
 
   const net = cleanNumber(form.netAmount);
   const gross = grossFromNet(net);
-  const expectedOk = amountMatchesExpected(gross, expected);
+  const expectedHits = matchExpectedLines(gross, expected);
+  const expectedOk = expectedHits.length > 0;
 
   const similarCards = useMemo(() => {
     const n = form.contractorName.trim();
@@ -175,7 +187,19 @@ export default function GelenFaturalarPage({
         }));
         if (card) setNewCardOpen(false);
         else if (draft.contractorName) setNewCardOpen(true);
-        setScanNote(draft.note + (card ? ` Kart: ${card.name || card.company_name}.` : ' Kart eşleşmedi; listeden seçin veya yeni kart açın.'));
+        const who = card
+          ? [card.name, card.company_name].map((s: any) => String(s || '').trim()).filter(Boolean)
+          : (draft.contractorName || '');
+        const exp = expectedHakedisForName(who, ym, rentals, trips, plates, plateRentals);
+        const scannedGross = grossFromNet(cleanNumber(draft.netAmount));
+        const hits = matchExpectedLines(scannedGross, exp);
+        let matchNote = '';
+        if (who && scannedGross > 0.009 && exp.lines.length) {
+          matchNote = hits.length
+            ? ` Denk: ${hits.map(h => `${h.label} ${formatMoneyTR(h.amount)}`).join(', ')}.`
+            : ` Uyarı: ödenecek ${formatMoneyTR(scannedGross)} beklenenlerin hiçbirine denk değil (${exp.lines.map(l => `${l.label} ${formatMoneyTR(l.amount)}`).join(', ')}).`;
+        }
+        setScanNote(draft.note + (card ? ` Kart: ${card.name || card.company_name}.` : ' Kart eşleşmedi; listeden seçin veya yeni kart açın.') + matchNote);
       } catch (err: any) {
         setScanNote('Okuma hatası: ' + (err?.message || 'dosyayı tekrar deneyin'));
       } finally {
@@ -194,6 +218,12 @@ export default function GelenFaturalarPage({
       taxNo: String(c.tax_no || ''),
       sendKind: mem.kind
     }));
+  };
+
+  const applyExpectedLine = (line: { key: string; amount: number }) => {
+    const netAmt = netFromGross(line.amount);
+    if (netAmt <= 0) return;
+    setForm(f => ({ ...f, netAmount: formatMoneyAmountTR(netAmt) }));
   };
 
   const pickerCards = useMemo(() => {
@@ -351,9 +381,24 @@ export default function GelenFaturalarPage({
       alert('Bu ayda işlenecek bekleyen fatura yok.');
       return;
     }
+    const prevYm = previousYearMonth(ym);
+    const prevOpen = (invoices || []).filter((i: any) => {
+      if (i.category !== 'subcontractor_invoice') return false;
+      if (String(i.issue_date || '').slice(0, 7) !== prevYm) return false;
+      if (String(i.status) === 'paid') return false;
+      const t1Open = String(i.term1_status || '') !== 'paid';
+      const t2Open = String(i.term2_status || '') !== 'paid';
+      return t1Open || t2Open;
+    });
+    if (prevOpen.length) {
+      alert(
+        `${ymLabel(prevYm)} henüz kapanmamış.\nAçık hakediş: ${prevOpen.length} fatura.\n\nÖnce o ayın ödemesini bitirin. Bu liste işleme alınmaz.`
+      );
+      return;
+    }
     const sum = pending.reduce((s: number, r: any) => s + Number(r.gross_amount || 0), 0);
     if (!window.confirm(
-      `${ymLabel(ym)} · ${pending.length} fatura · ${formatMoneyTR(sum)}\n\nİşleme alınca Hakediş Faturaları’na 1 nci / 2 nci borç yazılır. Banka talimatına düşer. Emin misiniz?`
+      `${ymLabel(prevYm)} kapalı.\n\n${ymLabel(ym)} listesini işleme alıyorum:\n${pending.length} fatura · ${formatMoneyTR(sum)}\nHakedişe 1 nci / 2 nci borç yazılır, banka talimatına düşer.\n\nOnaylıyor musunuz? İptal derseniz yazılmaz.`
     )) return;
     setBusy(true);
     try {
@@ -500,7 +545,7 @@ export default function GelenFaturalarPage({
           </div>
           {scanNote ? <p className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">{scanNote}</p> : null}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <label className="font-semibold sm:col-span-2 relative">
+            <label className="font-semibold sm:col-span-2 lg:col-span-4 relative">
               Alt yüklenici
               <div className="mt-1 flex gap-1">
                 <input
@@ -567,6 +612,49 @@ export default function GelenFaturalarPage({
                 </div>
               )}
             </label>
+          </div>
+
+          {displayName ? (
+            <div className={`text-[11px] rounded-lg px-3 py-2 ${
+              expected.lines.length
+                ? (net > 0 ? (expectedOk ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900') : 'bg-sky-50 text-sky-950')
+                : 'bg-white text-slate-500 border border-slate-200'
+            }`}>
+              {expected.lines.length ? (
+                <div className="space-y-1">
+                  <div className="font-bold">Beklenen {ymLabel(ym)} — ayrı fatura veya hepsi tek faturada. Satıra basınca tutar yazılır.</div>
+                  {expected.lines.map(l => {
+                    const hit = expectedHits.some(h => h.key === l.key);
+                    return (
+                      <button
+                        key={l.key}
+                        type="button"
+                        onClick={() => applyExpectedLine(l)}
+                        className={`w-full text-left rounded-md px-2 py-1 hover:bg-white/70 ${hit ? 'font-bold' : ''}`}
+                      >
+                        {l.label}: {formatMoneyTR(l.amount)}
+                        {hit ? ' — bu faturaya denk' : ''}
+                      </button>
+                    );
+                  })}
+                  {net > 0 && expectedOk ? (
+                    <div>
+                      {expectedHits.some(h => h.key === 'toplam')
+                        ? 'Fatura tüm işlerin toplamına denk (tek fatura).'
+                        : `Fatura ${expectedHits.map(h => h.label).join(', ')} tutarına denk.`}
+                    </div>
+                  ) : null}
+                  {net > 0 && !expectedOk ? (
+                    <div>Uyarı: ödenecek {formatMoneyTR(gross)} bunlardan hiçbirine denk değil. Yine de kaydedebilirsiniz.</div>
+                  ) : null}
+                </div>
+              ) : (
+                <>Bu ay onaylı kiralık / filo mutabakatı bulunamadı. Tutarı faturadan yazın.</>
+              )}
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <label className="font-semibold">
               Fatura no
               <PortalInput
@@ -637,21 +725,6 @@ export default function GelenFaturalarPage({
               />
             </label>
           </div>
-
-          {displayName ? (
-            <div className={`text-[11px] rounded-lg px-3 py-2 ${expected.total > 0.009 ? (expectedOk ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900') : 'bg-white text-slate-500 border border-slate-200'}`}>
-              {expected.total > 0.009 ? (
-                <>
-                  Beklenen {ymLabel(ym)}: kiralık {formatMoneyTR(expected.rental)}
-                  {expected.filo > 0.009 ? ` · filo ${formatMoneyTR(expected.filo)}` : ''}
-                  {' '}· toplam {formatMoneyTR(expected.total)}
-                  {net > 0 && !expectedOk ? ' — faturadaki ödenecek buna yakın değil; yine de kaydedebilirsiniz.' : null}
-                </>
-              ) : (
-                <>Bu ay onaylı kiralık / filo mutabakatı bulunamadı. Tutarı faturadan yazın.</>
-              )}
-            </div>
-          ) : null}
 
           <div className="flex flex-wrap items-center gap-2">
             <button

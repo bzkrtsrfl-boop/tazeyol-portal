@@ -1959,22 +1959,22 @@ export default function App() {
         loadIf(want('employees') || want('profitability') || want('income_report'), 'employees', { column: 'id', ascending: true }),
         loadIf(want('subcontractors') || want('sub_accounts') || want('payments') || want('employees'), 'advance_payments', { column: 'created_at', ascending: false }),
         loadIf(want('credit_cards'), 'credit_cards', { column: 'due_date', ascending: true }),
-        loadIf(want('subcontractors') || want('sub_accounts') || want('sub_ibans') || want('payments') || want('arac_filosu'), 'subcontractors', { column: 'name', ascending: true }),
+        loadIf(want('subcontractors') || want('incoming_invoices') || want('sub_accounts') || want('sub_ibans') || want('payments') || want('arac_filosu'), 'subcontractors', { column: 'name', ascending: true }),
         loadIf(want('sub_accounts'), 'subcontractor_ledger'),
-        loadIf(want('subcontractors') || want('payments'), 'incoming_hakedis', { column: 'created_at', ascending: false }),
+        loadIf(want('subcontractors') || want('incoming_invoices') || want('payments'), 'incoming_hakedis', { column: 'created_at', ascending: false }),
         loadIf(want('employees') || want('profitability') || want('income_report'), 'employee_transactions', { column: 'created_at', ascending: false }),
         loadIf(want('customers') || want('sales_customers') || want('collections'), 'customers', { column: 'name', ascending: true }),
         loadIf(isAdmin || isReporter, 'app_settings'),
         loadIf(want('profitability') || want('trip_settlements'), 'vehicle_monthly_inputs'),
-        loadIf(want('plate_rentals'), 'plate_rentals', { column: 'renewal_date', ascending: true }),
-        loadIf(want('rental_settlements') || want('profitability') || want('income_report') || want('subcontractors'), 'rental_settlements', { column: 'year_month', ascending: false }),
+        loadIf(want('plate_rentals') || want('incoming_invoices'), 'plate_rentals', { column: 'renewal_date', ascending: true }),
+        loadIf(want('rental_settlements') || want('incoming_invoices') || want('profitability') || want('income_report') || want('subcontractors'), 'rental_settlements', { column: 'year_month', ascending: false }),
         loadIf(want('rental_settlements'), 'rental_settlement_tariffs', { column: 'province', ascending: true }),
         loadIf(want('hal_saha'), 'hal_firms', { column: 'name', ascending: true }),
         loadIf(want('hal_saha'), 'hal_entries', { column: 'entry_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_handovers', { column: 'hand_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_plates', { column: 'sort_order', ascending: true }),
-        loadIf(want('trip_settlements') || want('subcontractors'), 'trip_settlements', { column: 'year_month', ascending: false }),
-        loadIf(want('trip_settlements') || want('profitability') || want('subcontractors'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
+        loadIf(want('trip_settlements') || want('incoming_invoices') || want('subcontractors'), 'trip_settlements', { column: 'year_month', ascending: false }),
+        loadIf(want('trip_settlements') || want('incoming_invoices') || want('profitability') || want('subcontractors'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
         loadIf(want('trip_settlements') || want('arac_filosu') || isAdmin, 'trip_filo_depots', { column: 'sort_order', ascending: true }),
         loadIf(want('arac_filosu') || want('profitability') || want('trip_settlements') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
         loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
@@ -2552,19 +2552,37 @@ export default function App() {
     setIsCreditCardModalOpen(true);
   };
 
-  // Kredi Kartı Ödemesi Yap (Tamamı veya Asgari)
-  const handlePayCreditCard = async (card: any, type: 'full' | 'min') => {
+  // Kredi Kartı Ödemesi Yap (Tamamı, asgari veya kısmi)
+  const handlePayCreditCard = async (card: any, type: 'full' | 'min' | 'partial') => {
     if (!isAdmin) return;
     const fullAmt = cleanNumber(card.statement_amount);
     const minAmt = cleanNumber(card.min_payment_amount);
-    const payAmt = type === 'full' ? fullAmt : minAmt;
+    let payAmt = type === 'full' ? fullAmt : type === 'min' ? minAmt : 0;
+    if (type === 'partial') {
+      const rawPay = window.prompt(
+        `${card.card_name}\nKalan ekstre: ${fullAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`
+        + (minAmt > 0 ? `\nAsgari: ${minAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : '')
+        + `\n\nBu sefer kasadan çıkacak tutar:`,
+        minAmt > 0 && minAmt < fullAmt ? String(minAmt) : ''
+      );
+      if (rawPay === null) return;
+      payAmt = cleanNumber(rawPay);
+      if (payAmt <= 0) {
+        alert('Kısmi tutar 0 olamaz.');
+        return;
+      }
+      if (payAmt > fullAmt + 0.009) {
+        alert(`Tutar kalan ekstreden büyük olamaz (${fullAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺).`);
+        return;
+      }
+    }
 
     if (payAmt <= 0) {
       alert('Ödenecek geçerli bir borç tutarı bulunmuyor.');
       return;
     }
 
-    const typeLabel = type === 'full' ? 'Tamamını' : 'Asgari Tutarını';
+    const typeLabel = type === 'full' ? 'Tamamını' : type === 'min' ? 'Asgari Tutarını' : 'Kısmi';
     const isPersonal = card.card_kind === 'personal' || /şahsi|sahsi|kişisel|kisisel/i.test(String(card.card_name || ''));
     let cashAmt = payAmt;
     if (isPersonal) {
@@ -2583,12 +2601,14 @@ export default function App() {
     try {
       const todayStr = new Date().toISOString().split('T')[0];
       const remainingAmt = Math.max(0, fullAmt - payAmt);
+      const minPaid = type === 'full' || type === 'min' || payAmt + 0.009 >= minAmt || payAmt + 0.009 >= fullAmt;
+      const remainingMin = minPaid ? 0 : Math.max(0, minAmt - payAmt);
 
       const { error: cardErr } = await supabase
         .from('credit_cards')
         .update({
           statement_amount: remainingAmt,
-          min_payment_amount: type === 'full' ? 0 : Math.max(0, minAmt - payAmt)
+          min_payment_amount: remainingMin
         })
         .eq('id', card.id);
 
@@ -2631,7 +2651,8 @@ export default function App() {
     targetAccount: 'bank',
     date: new Date().toISOString().split('T')[0],
     kind: 'collection' as 'collection' | 'invoice',
-    relatedInvoiceId: null as string | number | null
+    relatedInvoiceId: null as string | number | null,
+    relatedInvoiceIds: [] as string[]
   });
 
   const [isCashDepositModalOpen, setIsCashDepositModalOpen] = useState(false);
@@ -3132,14 +3153,15 @@ export default function App() {
 
    dbCreditCards.forEach(cc => {
       const stmtAmt = cleanNumber(cc.statement_amount);
-      if (stmtAmt > 0) {
+      const minDue = cleanNumber(cc.min_payment_amount);
+      // Asgari zaten ödendiyse (kısmi ≥ asgari) bekleyen asgariye koyma; kalan ekstre kartta durur
+      if (stmtAmt > 0 && minDue > 0.009) {
         let diff = 0;
         if (cc.due_date) {
           diff = Math.ceil((new Date(sanitizeDate(cc.due_date)).getTime() - new Date(today).getTime()) / (1000 * 60 * 60 * 24));
         }
-        // Ekstre borcu varsa ve vadesi geçmiş veya 15 gün içindeyse ana ekranda göster
         if (diff <= 15) {
-          creditCardsAlerts.push({ ...cc, diffDays: diff, cleanStmtAmt: stmtAmt });
+          creditCardsAlerts.push({ ...cc, diffDays: diff, cleanStmtAmt: minDue });
         }
       }
     });
@@ -5905,7 +5927,8 @@ export default function App() {
       targetAccount: 'bank',
       date: new Date().toISOString().split('T')[0],
       kind: 'invoice',
-      relatedInvoiceId: saleInvoice.id || null
+      relatedInvoiceId: saleInvoice.id || null,
+      relatedInvoiceIds: saleInvoice.id != null ? [String(saleInvoice.id)] : []
     });
     setIsNewReceiptModalOpen(true);
   };
@@ -5940,10 +5963,17 @@ export default function App() {
       return;
     }
     const isInvoiceKind = newReceiptFormData.kind === 'invoice';
-    const selectedInv = isInvoiceKind
-      ? salesDetailedList.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId))
-      : null;
-    if (isInvoiceKind && !selectedInv) {
+    const selectedIds = (newReceiptFormData.relatedInvoiceIds || [])
+      .map(id => String(id))
+      .filter(Boolean);
+    if (!selectedIds.length && newReceiptFormData.relatedInvoiceId != null) {
+      selectedIds.push(String(newReceiptFormData.relatedInvoiceId));
+    }
+    const selectedInvs = isInvoiceKind
+      ? salesDetailedList.filter(s => selectedIds.includes(String(s.id)))
+      : [];
+    const selectedInv = selectedInvs[0] || null;
+    if (isInvoiceKind && selectedInvs.length === 0) {
       alert('Açık faturayı seçiniz.');
       return;
     }
@@ -5956,18 +5986,29 @@ export default function App() {
       const migrosPay = isMainMigrosName(newReceiptFormData.customerName);
       const closeOnly = isInvoiceKind && migrosPay;
       if (closeOnly) {
-        if (!selectedInv) {
+        if (selectedInvs.length === 0) {
           alert('Açık faturayı seçiniz.');
           return;
         }
-        const { error: stErr } = await supabase.from('invoices').update({ status: 'paid' }).eq('id', selectedInv.id);
+        const { error: stErr } = await supabase.from('invoices').update({ status: 'paid' }).in('id', selectedInvs.map(s => s.id));
         if (stErr) throw stErr;
-        alert('Fatura kapatıldı. Kasa yazılmaz. Para ayrı tahsilat kaydındadır.');
+        alert(selectedInvs.length > 1
+          ? `${selectedInvs.length} fatura kapatıldı. Kasa yazılmaz. Para ayrı tahsilat kaydındadır.`
+          : 'Fatura kapatıldı. Kasa yazılmaz. Para ayrı tahsilat kaydındadır.');
         setIsNewReceiptModalOpen(false);
         loadPortalData();
         return;
       }
-      const invNo = selectedInv ? String(selectedInv.cleanInvoiceNo || selectedInv.invoice_no || '').trim() : '';
+      if (isInvoiceKind && selectedInvs.length > 1) {
+        const selectedSum = selectedInvs.reduce((s, inv) => s + cleanNumber(inv.total_amount), 0);
+        if (amt + 0.005 < selectedSum) {
+          alert('Tutar, seçilen faturaların toplamından küçük. Ya tutarı eşitleyin ya daha az fatura işaretleyin.');
+          return;
+        }
+      }
+      const invNo = selectedInvs.length
+        ? selectedInvs.map(s => String(s.cleanInvoiceNo || s.invoice_no || '').trim()).filter(Boolean).join(', ')
+        : '';
       const note = String(newReceiptFormData.receiptNo || '').replace(/\s+-\s+/g, ' ').trim();
       const recTitle = isInvoiceKind
         ? `THS - ${invNo || 'FATURA'} - ${newReceiptFormData.customerName} - ${Date.now()}`
@@ -5984,9 +6025,12 @@ export default function App() {
 
       if (insErr) throw insErr;
 
-      if (selectedInv && amt + 0.005 >= cleanNumber(selectedInv.total_amount)) {
-        const { error: stErr } = await supabase.from('invoices').update({ status: 'paid' }).eq('id', selectedInv.id);
-        if (stErr) throw stErr;
+      if (selectedInvs.length) {
+        const selectedSum = selectedInvs.reduce((s, inv) => s + cleanNumber(inv.total_amount), 0);
+        if (amt + 0.005 >= selectedSum) {
+          const { error: stErr } = await supabase.from('invoices').update({ status: 'paid' }).in('id', selectedInvs.map(s => s.id));
+          if (stErr) throw stErr;
+        }
       }
 
       alert(isInvoiceKind
@@ -6213,6 +6257,87 @@ export default function App() {
       loadPortalData();
     } catch (err: any) {
       alert('Maaş ödeme hatası: ' + err.message);
+    }
+  };
+
+  const handlePartialPayGeneralExpense = async (item: any) => {
+    if (!isAdmin) return;
+    if (String(item.status) === 'paid') return;
+    const remaining = Math.round(cleanNumber(item.total_amount) * 100) / 100;
+    if (remaining <= 0) {
+      alert('Ödenecek kalan tutar yok.');
+      return;
+    }
+    const raw = window.prompt(
+      `${item.invoice_no}\nKalan borç: ${remaining.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺\n\nBu sefer kasadan çıkacak tutar:`,
+      ''
+    );
+    if (raw === null) return;
+    const payAmt = Math.round(cleanNumber(raw) * 100) / 100;
+    if (payAmt <= 0) {
+      alert('Kısmi tutar 0 olamaz.');
+      return;
+    }
+    if (payAmt > remaining + 0.009) {
+      alert(`Tutar kalan borçtan büyük olamaz (${remaining.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺).`);
+      return;
+    }
+    const leftover = Math.round((remaining - payAmt) * 100) / 100;
+    const payLabel = leftover <= 0.009 ? 'Kalanın tamamı' : 'Kısmi';
+    if (!window.confirm(
+      `${item.invoice_no}\n${payLabel}: ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ kasadan düşecek.` +
+      (leftover > 0.009 ? `\nBekleyenlerde kalan: ${leftover.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : '\nFatura kapanacak.')
+    )) return;
+
+    try {
+      const todayStr = new Date().toISOString().split('T')[0];
+      if (leftover <= 0.009) {
+        const { error } = await supabase
+          .from('invoices')
+          .update({ status: 'paid', due_date: todayStr, paid_source: 'cash' })
+          .eq('id', item.id);
+        if (error && /paid_source/i.test(error.message || '')) {
+          const retry = await supabase.from('invoices').update({ status: 'paid', due_date: todayStr }).eq('id', item.id);
+          if (retry.error) throw retry.error;
+        } else if (error) throw error;
+      } else {
+        const { error: upErr } = await supabase
+          .from('invoices')
+          .update({ total_amount: leftover })
+          .eq('id', item.id);
+        if (upErr) throw upErr;
+        const payTitle = uniquifyExpenseTitle(
+          `KISMI ÖDEME - ${String(item.invoice_no || '').trim() || 'Gider'}`,
+          dbInvoices,
+          todayStr,
+          payAmt
+        );
+        const payRow: any = {
+          invoice_no: payTitle,
+          direction: 'incoming',
+          category: item.category || 'other',
+          total_amount: payAmt,
+          issue_date: todayStr,
+          due_date: todayStr,
+          status: 'paid',
+          paid_source: 'cash'
+        };
+        let { error: insErr } = await supabase.from('invoices').insert([payRow]);
+        if (insErr && /paid_source/i.test(insErr.message || '')) {
+          const { paid_source, ...fallback } = payRow;
+          const retry = await supabase.from('invoices').insert([fallback]);
+          insErr = retry.error;
+        }
+        if (insErr) throw insErr;
+      }
+      alert(
+        leftover > 0.009
+          ? `Kısmi ödendi. Kasadan ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ çıktı.\nKalan borç: ${leftover.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`
+          : `Kalan borç ödendi. Kasadan ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ çıktı.`
+      );
+      loadPortalData();
+    } catch (err: any) {
+      alert('Kısmi ödeme hatası: ' + err.message);
     }
   };
 
@@ -8510,6 +8635,7 @@ export default function App() {
             rentals={dbRentalSettlements}
             trips={dbTripSettlements}
             plates={dbTripPlates}
+            plateRentals={dbPlateRentals}
             canEdit={canEditMod('incoming_invoices')}
             cleanNumber={cleanNumber}
             onReload={loadPortalData}
@@ -9461,10 +9587,11 @@ export default function App() {
                 return Math.ceil((new Date(due).getTime() - new Date(today).getTime()) / 86400000);
               };
               const totalStmt = dbCreditCards.reduce((s, c) => s + cleanNumber(c.statement_amount), 0);
-              const overdue = dbCreditCards.filter(c => dueDiff(c) < 0 && cleanNumber(c.statement_amount) > 0);
+              const minStillDue = (c: any) => cleanNumber(c.min_payment_amount) > 0.009;
+              const overdue = dbCreditCards.filter(c => dueDiff(c) < 0 && minStillDue(c));
               const week = dbCreditCards.filter(c => {
                 const d = dueDiff(c);
-                return cleanNumber(c.statement_amount) > 0 && d >= 0 && d <= 7;
+                return minStillDue(c) && d >= 0 && d <= 7;
               });
               const bankAccent = (name: string) => {
                 const n = (name || '').toLocaleLowerCase('tr-TR');
@@ -9489,8 +9616,8 @@ export default function App() {
                 .filter(c => {
                   const amt = cleanNumber(c.statement_amount);
                   const d = dueDiff(c);
-                  if (cardDueFilter === 'overdue') return amt > 0 && d < 0;
-                  if (cardDueFilter === 'week') return amt > 0 && d >= 0 && d <= 7;
+                  if (cardDueFilter === 'overdue') return minStillDue(c) && d < 0;
+                  if (cardDueFilter === 'week') return minStillDue(c) && d >= 0 && d <= 7;
                   if (cardDueFilter === 'clear') return amt <= 0;
                   return true;
                 })
@@ -9556,12 +9683,13 @@ export default function App() {
                 const stmtAmt = cleanNumber(cc.statement_amount);
                 const minAmt = cleanNumber(cc.min_payment_amount);
                 const hasDebt = stmtAmt > 0;
+                const asgariBekliyor = minAmt > 0.009;
                         const diff = dueDiff(cc);
                         const isPersonal = cc.card_kind === 'personal' || /şahsi|sahsi|kişisel|kisisel/i.test(String(cc.card_name || ''));
                         const accent = bankAccent(cc.bank_name);
                         const open = cardMenuId === (cc.id ?? idx);
                 return (
-                          <tr key={cc.id || idx} className={`hover:bg-slate-50 ${hasDebt && diff < 0 ? 'bg-rose-50/40' : hasDebt && diff <= 3 ? 'bg-amber-50/30' : ''}`}>
+                          <tr key={cc.id || idx} className={`hover:bg-slate-50 ${asgariBekliyor && diff < 0 ? 'bg-rose-50/40' : asgariBekliyor && diff <= 3 ? 'bg-amber-50/30' : ''}`}>
                             <td className="py-3 px-3">
                               <div className="flex items-center gap-2">
                                 <span className={`w-1.5 h-8 rounded-full shrink-0 ${accent.bar}`} />
@@ -9582,11 +9710,13 @@ export default function App() {
                               {minAmt > 0 ? `${minAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : '—'}
                             </td>
                             <td className="py-3 px-3">
-                              <div className={`font-bold ${hasDebt && diff < 0 ? 'text-rose-700' : hasDebt && diff <= 3 ? 'text-amber-800' : 'text-slate-800'}`}>{formatDateTR(cc.due_date)}</div>
-                              {hasDebt ? (
+                              <div className={`font-bold ${asgariBekliyor && diff < 0 ? 'text-rose-700' : asgariBekliyor && diff <= 3 ? 'text-amber-800' : 'text-slate-800'}`}>{formatDateTR(cc.due_date)}</div>
+                              {asgariBekliyor ? (
                                 <div className="text-[10px] text-slate-500">
                                   {diff < 0 ? `${Math.abs(diff)} gün gecikti` : diff === 0 ? 'Bugün' : `${diff} gün kaldı`}
                         </div>
+                              ) : hasDebt ? (
+                                <div className="text-[10px] text-emerald-700">Asgari ödendi · kalan ekstre</div>
                               ) : null}
                             </td>
                             <td className="py-3 px-3 text-right relative">
@@ -9608,6 +9738,7 @@ export default function App() {
                               {minAmt > 0 && minAmt < stmtAmt && (
                                             <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50" onClick={() => { setCardMenuId(null); handlePayCreditCard(cc, 'min'); }}>Asgariyi öde</button>
                               )}
+                                          <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50" onClick={() => { setCardMenuId(null); handlePayCreditCard(cc, 'partial'); }}>Kısmi öde</button>
                             </>
                           )}
                                       <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50" onClick={() => { setCardMenuId(null); openEditCreditCardModal(cc); }}>Düzenle / ekstre</button>
@@ -10608,6 +10739,16 @@ export default function App() {
                       </td>
                       {isAdmin && (
                         <td className="py-3 px-4 text-center space-x-2">
+                          {item.status !== 'paid' && (
+                            <button
+                              type="button"
+                              onClick={() => handlePartialPayGeneralExpense(item)}
+                              className="px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 rounded transition"
+                              title="Kısmi öde — ödenen kadar kasadan düşer, kalan bekleyende kalır"
+                            >
+                              Kısmi
+                            </button>
+                          )}
                           <button 
                             onClick={() => {
                               setEditingExpenseId(item.id);
@@ -12025,8 +12166,8 @@ export default function App() {
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Kayıt türü</label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, kind: 'collection', relatedInvoiceId: null })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.kind !== 'invoice' ? 'bg-emerald-50 border-emerald-500 text-emerald-800 font-bold' : 'bg-white border-slate-200'}`}>Tahsilat</button>
-                  <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, kind: 'invoice', relatedInvoiceId: null, amount: '' })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.kind === 'invoice' ? 'bg-emerald-50 border-emerald-500 text-emerald-800 font-bold' : 'bg-white border-slate-200'}`}>Fatura kapat</button>
+                  <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, kind: 'collection', relatedInvoiceId: null, relatedInvoiceIds: [] })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.kind !== 'invoice' ? 'bg-emerald-50 border-emerald-500 text-emerald-800 font-bold' : 'bg-white border-slate-200'}`}>Tahsilat</button>
+                  <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, kind: 'invoice', relatedInvoiceId: null, relatedInvoiceIds: [], amount: '' })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.kind === 'invoice' ? 'bg-emerald-50 border-emerald-500 text-emerald-800 font-bold' : 'bg-white border-slate-200'}`}>Fatura kapat</button>
                 </div>
               </div>
               <div>
@@ -12045,7 +12186,7 @@ export default function App() {
                 {dbCustomers.length > 0 ? (
                   <select
                     value={newReceiptFormData.customerName}
-                    onChange={e => setNewReceiptFormData({ ...newReceiptFormData, customerName: e.target.value, relatedInvoiceId: null, amount: newReceiptFormData.kind === 'invoice' ? '' : newReceiptFormData.amount })}
+                    onChange={e => setNewReceiptFormData({ ...newReceiptFormData, customerName: e.target.value, relatedInvoiceId: null, relatedInvoiceIds: [], amount: newReceiptFormData.kind === 'invoice' ? '' : newReceiptFormData.amount })}
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                     required
                   >
@@ -12055,12 +12196,13 @@ export default function App() {
                     ))}
                   </select>
                 ) : (
-                <PortalInput type="text" value={newReceiptFormData.customerName} onChange={e => setNewReceiptFormData({ ...newReceiptFormData, customerName: e.target.value, relatedInvoiceId: null })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" required />
+                <PortalInput type="text" value={newReceiptFormData.customerName} onChange={e => setNewReceiptFormData({ ...newReceiptFormData, customerName: e.target.value, relatedInvoiceId: null, relatedInvoiceIds: [] })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" required />
                 )}
               </div>
               {newReceiptFormData.kind === 'invoice' && (
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Açık faturalar</label>
+                  <p className="text-[10px] text-slate-400 mb-1">Birden fazla işaretleyebilirsiniz. Tutar seçilenlerin toplamıdır.</p>
                   {!newReceiptFormData.customerName ? (
                     <p className="text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg p-3">Önce müşteri seçin.</p>
                   ) : receiptOpenInvoices.length === 0 ? (
@@ -12068,25 +12210,42 @@ export default function App() {
                   ) : (
                     <div className="max-h-48 overflow-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
                       {receiptOpenInvoices.map(inv => {
-                        const selected = String(newReceiptFormData.relatedInvoiceId) === String(inv.id);
+                        const selected = (newReceiptFormData.relatedInvoiceIds || []).includes(String(inv.id))
+                          || String(newReceiptFormData.relatedInvoiceId) === String(inv.id);
                         const tutar = cleanNumber(inv.total_amount);
                         return (
                           <button
                             key={inv.id}
                             type="button"
-                            onClick={() => setNewReceiptFormData({
-                              ...newReceiptFormData,
-                              relatedInvoiceId: inv.id,
-                              receiptNo: inv.cleanInvoiceNo || inv.invoice_no || '',
-                              amount: String(tutar)
-                            })}
+                            onClick={() => {
+                              const id = String(inv.id);
+                              const cur = (newReceiptFormData.relatedInvoiceIds || []).map(String);
+                              const on = cur.includes(id) || String(newReceiptFormData.relatedInvoiceId) === id;
+                              const next = on ? cur.filter(x => x !== id) : [...cur.filter(x => x !== id), id];
+                              const sum = receiptOpenInvoices
+                                .filter(x => next.includes(String(x.id)))
+                                .reduce((s, x) => s + cleanNumber(x.total_amount), 0);
+                              const first = receiptOpenInvoices.find(x => next.includes(String(x.id)));
+                              setNewReceiptFormData({
+                                ...newReceiptFormData,
+                                relatedInvoiceIds: next,
+                                relatedInvoiceId: first ? first.id : null,
+                                receiptNo: first ? (first.cleanInvoiceNo || first.invoice_no || '') : '',
+                                amount: next.length ? String(Math.round(sum * 100) / 100) : ''
+                              });
+                            }}
                             className={`w-full text-left px-3 py-2.5 transition ${selected ? 'bg-emerald-50' : 'bg-white hover:bg-slate-50'}`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <span className="font-mono font-bold text-blue-700">{inv.cleanInvoiceNo || inv.invoice_no}</span>
+                              <span className="flex items-center gap-2 min-w-0">
+                                {selected
+                                  ? <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0" />
+                                  : <Square className="w-4 h-4 text-slate-300 shrink-0" />}
+                                <span className="font-mono font-bold text-blue-700">{inv.cleanInvoiceNo || inv.invoice_no}</span>
+                              </span>
                               <span className="font-black text-slate-900 tabular-nums">{tutar.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
                             </div>
-                            <div className="text-[10px] text-slate-500 mt-0.5">{formatDateTR(inv.issue_date)}{inv.description ? ` · ${inv.description}` : ''}</div>
+                            <div className="text-[10px] text-slate-500 mt-0.5 pl-6">{formatDateTR(inv.issue_date)}{inv.description ? ` · ${inv.description}` : ''}</div>
                           </button>
                         );
                       })}
@@ -12113,7 +12272,7 @@ export default function App() {
               </div>
               <div className="pt-2 flex gap-3">
                 <button type="button" onClick={() => setIsNewReceiptModalOpen(false)} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
-                <button type="submit" className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-medium">{newReceiptFormData.kind === 'invoice' && isMainMigrosName(newReceiptFormData.customerName) ? 'Faturayı kapat' : newReceiptFormData.kind === 'invoice' ? 'Tahsil et' : 'Tahsilatı kaydet'}</button>
+                <button type="submit" className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-medium">{newReceiptFormData.kind === 'invoice' && isMainMigrosName(newReceiptFormData.customerName) ? ((newReceiptFormData.relatedInvoiceIds || []).length > 1 ? 'Faturaları kapat' : 'Faturayı kapat') : newReceiptFormData.kind === 'invoice' ? 'Tahsil et' : 'Tahsilatı kaydet'}</button>
               </div>
             </form>
           </div>
