@@ -5,7 +5,7 @@ create table if not exists public.incoming_hakedis (
   id uuid primary key default gen_random_uuid(),
   created_at timestamptz not null default now(),
   year_month text not null,
-  contractor_id uuid,
+  contractor_id text,
   contractor_name text not null,
   tax_no text,
   invoice_no text not null,
@@ -62,3 +62,7 @@ create policy incoming_expect_plates on public.trip_fleet_plates
 
 -- Bir kez e-fatura olan kart e-arşive dönmez.
 alter table public.subcontractors add column if not exists send_kind text;
+
+-- Kart id’si 73 gibi sayı; uuid değil.
+alter table public.incoming_hakedis
+  alter column contractor_id type text using contractor_id::text;

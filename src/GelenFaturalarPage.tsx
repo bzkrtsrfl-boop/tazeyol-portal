@@ -272,9 +272,9 @@ export default function GelenFaturalarPage({
       const card = await saveCardIfNeeded();
       if (!card) return;
       const issueDate = form.issueDate || todayIso();
-      const { error } = await supabase.from('incoming_hakedis').insert([{
+      const payload: any = {
         year_month: ym,
-        contractor_id: card.id,
+        contractor_id: card.id != null && card.id !== '' ? String(card.id) : null,
         contractor_name: card.name,
         tax_no: card.tax_no || form.taxNo || null,
         invoice_no: invNo,
@@ -283,7 +283,12 @@ export default function GelenFaturalarPage({
         gross_amount: gross,
         send_kind: form.sendKind,
         status: 'pending'
-      }]);
+      };
+      let { error } = await supabase.from('incoming_hakedis').insert([payload]);
+      if (error && /uuid|invalid input syntax/i.test(error.message || '')) {
+        const retry = await supabase.from('incoming_hakedis').insert([{ ...payload, contractor_id: null }]);
+        error = retry.error;
+      }
       if (error) {
         if (/incoming_hakedis|schema cache|does not exist/i.test(error.message || '')) {
           alert('Tablo yok. Supabase SQL Editor’da setup_incoming_invoices.sql dosyasını bir kez Run deyin.');
