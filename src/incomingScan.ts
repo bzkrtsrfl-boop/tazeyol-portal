@@ -1,0 +1,256 @@
+import { contractorRecordsMatch, normalizeContractorKey } from './contractorIdentity';
+import { isEFaturaKind, type SendKind } from './incomingHakedis';
+import { roundMoney } from './money';
+
+export type ScanDraft = {
+  invoiceNo: string;
+  issueDate: string;
+  taxNo: string;
+  contractorName: string;
+  netAmount: string;
+  sendKind: SendKind;
+  source: 'html' | 'pdf' | 'ocr';
+  note: string;
+};
+
+const BUYER_HINT = /tazeyol|alkan\s*nakliyat|flee\s*aero/i;
+
+function flatten(s: string) {
+  return String(s || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\r/g, '')
+    .trim();
+}
+
+function parseTrMoney(raw: string) {
+  let s = String(raw || '').replace(/[₺TL]/gi, '').replace(/\s/g, '').trim();
+  if (!s) return 0;
+  const hasComma = s.includes(',');
+  const hasDot = s.includes('.');
+  if (hasComma && hasDot) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+    else s = s.replace(/,/g, '');
+  } else if (hasComma) {
+    const frac = s.split(',')[1] || '';
+    s = frac.length === 3 ? s.replace(/,/g, '') : s.replace(',', '.');
+  } else if (hasDot) {
+    const frac = s.split('.')[1] || '';
+    if (frac.length === 3) s = s.replace(/\./g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function toIsoDate(raw: string) {
+  const s = String(raw || '').trim();
+  const m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (!m) {
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : '';
+  }
+  const d = m[1].padStart(2, '0');
+  const mo = m[2].padStart(2, '0');
+  return `${m[3]}-${mo}-${d}`;
+}
+
+function moneyNear(text: string, labels: RegExp[]) {
+  const flat = flatten(text).replace(/\n+/g, '\n');
+  for (const lab of labels) {
+    const re = new RegExp(lab.source + '[^\\d]{0,40}(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d+,\\d{2})', 'i');
+    const m = flat.match(re);
+    if (m) {
+      const n = parseTrMoney(m[1]);
+      if (n > 1) return n;
+    }
+  }
+  return 0;
+}
+
+function firstMatch(text: string, re: RegExp) {
+  const m = flatten(text).match(re);
+  return m ? String(m[1] || m[0]).trim() : '';
+}
+
+export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanDraft {
+  const raw = flatten(text);
+  const compact = raw.replace(/\n/g, ' ');
+
+  let invoiceNo = firstMatch(compact, /\b(GIB\d{10,})\b/i)
+    || firstMatch(compact, /(?:fatura\s*(?:no|numaras[ıi]?)\s*[:.]?\s*)([A-ZÇĞİÖŞÜ]{2,5}\d{8,})/i)
+    || firstMatch(compact, /\b([A-Z]{2,5}\d{10,})\b/);
+  invoiceNo = invoiceNo.replace(/\s+/g, '').toUpperCase();
+
+  let issueDate = '';
+  const dateNear = compact.match(/(?:d[üu]zenleme|fatura)\s*tarih[iı]?\s*[:.]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4})/i);
+  if (dateNear) issueDate = toIsoDate(dateNear[1]);
+  if (!issueDate) {
+    const any = compact.match(/\b(\d{2}[./-]\d{2}[./-]\d{4})\b/);
+    if (any) issueDate = toIsoDate(any[1]);
+  }
+
+  const taxHits = [...compact.matchAll(/\b(\d{10,11})\b/g)].map(m => m[1]);
+  let taxNo = '';
+  const labeledTax = compact.match(/(?:vkn|tckn|vergi\s*kimlik|t\.?\s*c\.?\s*kimlik)[^\d]{0,24}(\d{10,11})/i);
+  if (labeledTax) taxNo = labeledTax[1];
+  if (!taxNo) {
+    taxNo = taxHits.find(t => t.length === 10 || t.length === 11) || '';
+  }
+  if (invoiceNo.includes(taxNo)) taxNo = taxHits.find(t => !invoiceNo.includes(t)) || taxNo;
+
+  let contractorName = '';
+  const satici = raw.match(/(?:sat[ıi]c[ıi]|d[üu]zenleyen|g[öo]nderen)\s*[:\n]?\s*([A-ZÇĞİÖŞÜa-zçğıöşü0-9 .,'’\-/]{5,80})/i);
+  if (satici && !BUYER_HINT.test(satici[1])) contractorName = satici[1].trim();
+  if (!contractorName) {
+    const unvan = raw.match(/unvan[ıi]?\s*[:\n]\s*([A-ZÇĞİÖŞÜa-zçğıöşü0-9 .,'’\-/]{5,80})/i);
+    if (unvan && !BUYER_HINT.test(unvan[1])) contractorName = unvan[1].trim();
+  }
+
+  const net = moneyNear(raw, [
+    /mal\s*hizmet\s*toplam/,
+    /vergiler\s*hari[cç]/,
+    /kdv\s*hari[cç]/,
+    /matrah/,
+    /ara\s*toplam/
+  ]);
+  const gross = moneyNear(raw, [
+    /[öo]denecek\s*tutar/,
+    /tahsil\s*edilecek/,
+    /genel\s*toplam/,
+    /vergiler\s*dahil/
+  ]);
+  let netOut = net;
+  if (netOut < 0.01 && gross > 0.01) netOut = roundMoney(gross / 1.16);
+
+  let sendKind: SendKind = 'E-ARŞİV';
+  if (isEFaturaKind(compact) && !/e[\s-]*ar[sş]iv/i.test(compact)) sendKind = 'E-FATURA';
+  else if (/e[\s-]*fatura/i.test(compact) && !/e[\s-]*ar[sş]iv/i.test(compact)) sendKind = 'E-FATURA';
+  else if (invoiceNo && !invoiceNo.startsWith('GIB')) sendKind = 'E-FATURA';
+
+  const filled = [invoiceNo, issueDate, taxNo, contractorName, netOut > 0 ? '1' : ''].filter(Boolean).length;
+  return {
+    invoiceNo,
+    issueDate,
+    taxNo,
+    contractorName: contractorName.replace(/\s+/g, ' ').trim(),
+    netAmount: netOut > 0 ? String(roundMoney(netOut)) : '',
+    sendKind,
+    source: hint,
+    note: filled ? `${filled} alan okundu (${hint}). Kaydetmeden kontrol edin.` : 'Metin çıktı ama fatura alanları net değil. Elle yazın.'
+  };
+}
+
+export function parseHtmlInvoice(html: string) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const text = flatten(doc.body?.innerText || doc.documentElement?.textContent || html);
+  const draft = parseInvoiceText(text, 'html');
+  if (!draft.contractorName) {
+    const tds = [...doc.querySelectorAll('td, th, div, span')].map(el => flatten(el.textContent || ''));
+    const ix = tds.findIndex(t => /^sat[ıi]c[ıi]$/i.test(t) || /^unvan/i.test(t));
+    if (ix >= 0 && tds[ix + 1] && !BUYER_HINT.test(tds[ix + 1])) draft.contractorName = tds[ix + 1];
+  }
+  return draft;
+}
+
+export function matchScanCard(cards: any[], draft: ScanDraft) {
+  const tax = String(draft.taxNo || '').replace(/\D/g, '');
+  if (tax) {
+    const hit = (cards || []).find((c: any) => String(c.tax_no || '').replace(/\D/g, '') === tax);
+    if (hit) return hit;
+  }
+  const name = String(draft.contractorName || '').trim();
+  if (!name || normalizeContractorKey(name).length < 4) return null;
+  return (cards || []).find((c: any) =>
+    contractorRecordsMatch(name, String(c.name || c.company_name || ''))
+  ) || null;
+}
+
+async function pdfText(buf: ArrayBuffer) {
+  const pdfjs = await import('pdfjs-dist');
+  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  const doc = await pdfjs.getDocument({ data: buf }).promise;
+  let text = '';
+  const max = Math.min(doc.numPages, 2);
+  for (let i = 1; i <= max; i++) {
+    const page = await doc.getPage(i);
+    const content = await page.getTextContent();
+    text += content.items.map((it: any) => String(it.str || '')).join(' ') + '\n';
+  }
+  return { text, pdfjs, doc };
+}
+
+async function pdfToImage(doc: any) {
+  const page = await doc.getPage(1);
+  const viewport = page.getViewport({ scale: 2 });
+  const canvas = document.createElement('canvas');
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas.toDataURL('image/png');
+}
+
+async function ocrImage(src: File | string) {
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker('tur+eng');
+  try {
+    const { data } = await worker.recognize(src);
+    return String(data?.text || '');
+  } finally {
+    await worker.terminate();
+  }
+}
+
+export async function scanIncomingFile(file: File): Promise<ScanDraft> {
+  const name = (file.name || '').toLowerCase();
+  const type = (file.type || '').toLowerCase();
+
+  if (type.includes('html') || name.endsWith('.html') || name.endsWith('.htm')) {
+    const html = await file.text();
+    return parseHtmlInvoice(html);
+  }
+
+  if (type.includes('pdf') || name.endsWith('.pdf')) {
+    const buf = await file.arrayBuffer();
+    try {
+      const { text, doc } = await pdfText(buf);
+      if (flatten(text).length >= 80) return parseInvoiceText(text, 'pdf');
+      const img = await pdfToImage(doc);
+      if (!img) return parseInvoiceText(text, 'pdf');
+      const ocr = await ocrImage(img);
+      return parseInvoiceText(`${text}\n${ocr}`, 'ocr');
+    } catch (err: any) {
+      return {
+        invoiceNo: '',
+        issueDate: '',
+        taxNo: '',
+        contractorName: '',
+        netAmount: '',
+        sendKind: 'E-ARŞİV',
+        source: 'pdf',
+        note: 'PDF okunamadı: ' + (err?.message || 'dosyayı görüntü olarak deneyin')
+      };
+    }
+  }
+
+  if (type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(name)) {
+    const ocr = await ocrImage(file);
+    return parseInvoiceText(ocr, 'ocr');
+  }
+
+  const asText = await file.text().catch(() => '');
+  if (asText && /<html/i.test(asText)) return parseHtmlInvoice(asText);
+  if (asText.length > 40) return parseInvoiceText(asText, 'html');
+  return {
+    invoiceNo: '',
+    issueDate: '',
+    taxNo: '',
+    contractorName: '',
+    netAmount: '',
+    sendKind: 'E-ARŞİV',
+    source: 'ocr',
+    note: 'Bu dosya türü denemede yok. HTML, PDF veya fotoğraf atın.'
+  };
+}

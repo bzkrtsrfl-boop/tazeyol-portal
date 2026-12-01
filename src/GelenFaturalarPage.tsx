@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Camera, Plus, Trash2, X } from 'lucide-react';
 import { supabase } from './supabase';
 import PortalInput from './PortalInput';
 import { contractorKeysLooselyMatch, contractorRecordsMatch } from './contractorIdentity';
@@ -12,6 +12,7 @@ import {
 } from './incomingHakedis';
 import { formatMoneyTR, roundMoney } from './money';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
+import { matchScanCard, scanIncomingFile } from './incomingScan';
 
 const LAST_DATE_KEY = 'tazeyol_incoming_last_date';
 
@@ -77,6 +78,8 @@ export default function GelenFaturalarPage({
 }: Props) {
   const [ym, setYm] = useState(prevYearMonth);
   const [busy, setBusy] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanNote, setScanNote] = useState('');
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<ColumnSort>({ field: 'name', dir: 'asc' });
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -144,6 +147,42 @@ export default function GelenFaturalarPage({
     if (!newCardOpen || n.length < 4) return [];
     return cards.filter((c: any) => contractorKeysLooselyMatch(n, nameOf(c))).slice(0, 5);
   }, [newCardOpen, form.contractorName, cards]);
+
+  const applyScan = (file: File) => {
+    if (!canEdit || !file) return;
+    setScanBusy(true);
+    setScanNote('Dosya okunuyor… ilk seferde dil paketi inebilir.');
+    void (async () => {
+      try {
+        const draft = await scanIncomingFile(file);
+        const card = matchScanCard(cards, draft);
+        const mem = rememberedSendKind(
+          card ? String(card.name || card.company_name || '') : draft.contractorName,
+          card ? String(card.id) : '',
+          card,
+          rows,
+          invoices
+        );
+        setForm(f => ({
+          ...f,
+          contractorId: card ? String(card.id) : '',
+          contractorName: card ? String(card.name || card.company_name || '') : (draft.contractorName || f.contractorName),
+          taxNo: card ? String(card.tax_no || draft.taxNo || '') : (draft.taxNo || f.taxNo),
+          invoiceNo: draft.invoiceNo || f.invoiceNo,
+          issueDate: draft.issueDate || f.issueDate,
+          netAmount: draft.netAmount || f.netAmount,
+          sendKind: mem.locked ? 'E-FATURA' : (draft.sendKind || mem.kind)
+        }));
+        if (card) setNewCardOpen(false);
+        else if (draft.contractorName) setNewCardOpen(true);
+        setScanNote(draft.note + (card ? ` Kart: ${card.name || card.company_name}.` : ' Kart eşleşmedi; listeden seçin veya yeni kart açın.'));
+      } catch (err: any) {
+        setScanNote('Okuma hatası: ' + (err?.message || 'dosyayı tekrar deneyin'));
+      } finally {
+        setScanBusy(false);
+      }
+    })();
+  };
 
   const pickCard = (c: any) => {
     setNewCardOpen(false);
@@ -405,7 +444,42 @@ export default function GelenFaturalarPage({
 
       {canEdit && (
         <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/60">
-          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{ymLabel(ym)} · yeni satır</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{ymLabel(ym)} · yeni satır</div>
+            <div className="flex items-center gap-2">
+              <label className={`cursor-pointer text-xs font-bold px-3 py-1.5 rounded-lg border flex items-center gap-1.5 ${scanBusy ? 'opacity-60 pointer-events-none' : 'bg-white hover:bg-slate-50 border-slate-200'}`}>
+                {scanBusy ? 'Okunuyor…' : 'Dosya oku'}
+                <input
+                  type="file"
+                  accept="image/*,.pdf,.html,.htm,application/pdf,text/html"
+                  disabled={scanBusy}
+                  className="hidden"
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) applyScan(f);
+                  }}
+                />
+              </label>
+              <label className={`cursor-pointer text-xs font-bold px-3 py-1.5 rounded-lg border flex items-center gap-1.5 ${scanBusy ? 'opacity-60 pointer-events-none' : 'bg-white hover:bg-slate-50 border-slate-200'}`}>
+                <Camera className="w-4 h-4 text-[#009fe3]" />
+                Kamera
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  disabled={scanBusy}
+                  className="hidden"
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) applyScan(f);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+          {scanNote ? <p className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">{scanNote}</p> : null}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <label className="font-semibold sm:col-span-2 relative">
               Alt yüklenici
