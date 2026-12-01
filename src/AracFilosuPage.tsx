@@ -53,7 +53,8 @@ const emptyForm = {
   notes: '',
   filoGroups: [] as string[],
   kiralikGroups: [] as string[],
-  fuel_from_us: false
+  fuel_from_us: false,
+  muavin_fee: ''
 };
 
 type SortKey = 'code' | 'plate' | 'type' | 'cooling' | 'brand' | 'wrap' | 'contractor' | 'driver' | 'groups';
@@ -343,7 +344,8 @@ export default function AracFilosuPage({
       notes: v.notes || '',
       filoGroups: g.filo,
       kiralikGroups: g.kiralik,
-      fuel_from_us: !!v.fuel_from_us
+      fuel_from_us: !!v.fuel_from_us,
+      muavin_fee: v.muavin_fee && Number(v.muavin_fee) > 0.009 ? String(v.muavin_fee) : ''
     });
     setOpen(true);
   };
@@ -439,6 +441,7 @@ export default function AracFilosuPage({
       wrapping_label: wrapping_label || null,
       notes: form.notes.trim() || null,
       fuel_from_us: !!form.fuel_from_us,
+      muavin_fee: Number(String(form.muavin_fee).replace(/\s/g, '').replace(',', '.')) || 0,
       updated_at: new Date().toISOString()
     };
     setBusy(true);
@@ -466,6 +469,7 @@ export default function AracFilosuPage({
             wrapping_label: payload.wrapping_label,
             notes: payload.notes,
             fuel_from_us: payload.fuel_from_us,
+            muavin_fee: payload.muavin_fee,
             updated_at: payload.updated_at
           };
       let { error } = await supabase.from('fleet_vehicles').update(body).eq('id', editingId);
@@ -474,6 +478,12 @@ export default function AracFilosuPage({
         const retry = await supabase.from('fleet_vehicles').update(rest).eq('id', editingId);
         error = retry.error;
         if (!error) alert('Künye yazıldı ama yakıt işareti durmadı. setup_fuel_from_us.sql dosyasını bir kez Run edin.');
+      }
+      if (error && /muavin_fee/i.test(error.message || '')) {
+        const { muavin_fee: _m, ...rest } = body;
+        const retry = await supabase.from('fleet_vehicles').update(rest).eq('id', editingId);
+        error = retry.error;
+        if (!error) alert('Künye yazıldı ama muavin durmadı. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
       }
       if (error) {
         setBusy(false);
@@ -488,6 +498,13 @@ export default function AracFilosuPage({
         data = retry.data;
         error = retry.error;
         if (!error) alert('Künye yazıldı ama yakıt işareti durmadı. setup_fuel_from_us.sql dosyasını bir kez Run edin.');
+      }
+      if (error && /muavin_fee/i.test(error.message || '')) {
+        const { muavin_fee: _m, ...rest } = payload;
+        const retry = await supabase.from('fleet_vehicles').insert([rest]).select('id').single();
+        data = retry.data;
+        error = retry.error;
+        if (!error) alert('Künye yazıldı ama muavin durmadı. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
       }
       if (error || !data) {
         setBusy(false);
@@ -751,6 +768,7 @@ export default function AracFilosuPage({
                   <td className="py-2 px-3 font-mono font-bold">
                     {formatPlateDisplay(v.plate)}
                     {v.fuel_from_us ? <span className="ml-1 text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded-full">Yakıt bizden</span> : null}
+                    {Number(v.muavin_fee) > 0.009 ? <span className="ml-1 text-[10px] font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded-full">Muavin</span> : null}
                   </td>
                   <td className="py-2 px-3">{v.vehicle_type}</td>
                   <td className="py-2 px-3">{coolingLabel(v.cooling)}</td>
@@ -925,6 +943,17 @@ export default function AracFilosuPage({
                 Yakıt bizden
               </label>
               <p className="text-[11px] text-slate-500">Filo ve kiralık listede bu ay yakıt işlenip işlenmediği bu işarete göre takip edilir.</p>
+              <div className="font-bold text-slate-600 pt-1">Muavin ücreti ₺ (kiralık)</div>
+              <input
+                type="text"
+                inputMode="decimal"
+                disabled={!canEdit}
+                value={form.muavin_fee}
+                onChange={e => canEdit && setForm({ ...form, muavin_fee: e.target.value })}
+                placeholder="Yoksa boş"
+                className="w-full px-2 py-1.5 rounded-lg border text-sm"
+              />
+              <p className="text-[11px] text-slate-500">Plakaya özeldir; her ay kiralık mutabakata kopyalanır. Künyeden 0/boş yapınca durur. Ek işe karışmaz.</p>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setOpen(false)} className="px-3 py-2 rounded-xl border text-xs font-bold">Vazgeç</button>

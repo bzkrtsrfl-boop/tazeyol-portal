@@ -87,7 +87,9 @@ import {
   rentalMonthlyRent,
   rentalVisitMoney,
   rentalSettlementTotals,
-  rentalFisFileName
+  rentalFisFileName,
+  parseRentalVisitUnits,
+  rentalVisitUnit
 } from './rentalMath';
 import { formatPlateDisplay } from './aracFilo';
 import FleetPage from './FleetPage';
@@ -472,7 +474,8 @@ function rentalFisMarkup(row: any) {
     ['KM / gün / uğrama-nokta', `${(Number(row?.total_km) || 0).toLocaleString('tr-TR')}  ·  ${Number(row?.work_days) || 0}  ·  ${Number(row?.stop_count) || 0}`],
     ['Yakıt geliri', moneyHtml(t.fuelIncome)],
     ['Uğrama', moneyHtml(row?.visit_prime)],
-    ['Ek', moneyHtml(row?.extra_work)],
+    ['Ek iş', moneyHtml(row?.extra_work)],
+    ['Muavin ücreti', moneyHtml(t?.muavin || row?.muavin_fee)],
     ['HGS', moneyHtml(row?.hgs)],
     ['Yakıt kesintisi', moneyHtml(row?.fuel_charge)],
     ['Brüt hakediş', moneyHtml(t.brut)],
@@ -481,30 +484,30 @@ function rentalFisMarkup(row: any) {
   ];
   const zebra = lines.map(([k, v], i) => `
     <tr style="background:${i % 2 === 0 ? '#ffffff' : '#f1f5f9'}">
-      <td style="padding:8px 12px;color:#64748b;font-size:11px;border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
-      <td style="padding:8px 12px;text-align:right;font-weight:700;font-size:11px;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
+      <td style="padding:5px 10px;color:#64748b;font-size:11px;border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
+      <td style="padding:5px 10px;text-align:right;font-weight:700;font-size:11px;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
     </tr>`).join('');
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const tazeyolSrc = `${origin}${co.tazeyolLogo}`;
   const alkanSrc = `${origin}${co.alkanLogo}`;
   return `
-  <div style="width:794px;padding:22px 36px 18px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:14px">
-      <img src="${tazeyolSrc}" alt="Tazeyol" style="height:52px;max-width:260px;object-fit:contain" />
-      <img src="${alkanSrc}" alt="Alkan Nakliyat" style="height:52px;max-width:260px;object-fit:contain" />
+  <div style="width:794px;padding:14px 28px 12px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:2px solid #009fe3;padding-bottom:10px">
+      <img src="${tazeyolSrc}" alt="Tazeyol" style="height:40px;max-width:220px;object-fit:contain" />
+      <img src="${alkanSrc}" alt="Alkan Nakliyat" style="height:40px;max-width:220px;object-fit:contain" />
     </div>
-    <div style="margin-top:8px;font-size:10px;color:#475569">${escHtml(co.tagline)}</div>
-    <div style="text-align:center;margin:20px 0 14px">
-      <div style="font-size:11px;font-weight:900;letter-spacing:2.5px;color:#009fe3">ARAÇ MUTABAKAT RAPORU</div>
-      <div style="font-size:18px;font-weight:800;margin-top:6px">${escHtml(row?.year_month || '')} · ${escHtml(row?.plate || '')}</div>
+    <div style="margin-top:6px;font-size:9px;color:#475569">${escHtml(co.tagline)}</div>
+    <div style="text-align:center;margin:12px 0 10px">
+      <div style="font-size:10px;font-weight:900;letter-spacing:2px;color:#009fe3">ARAÇ MUTABAKAT RAPORU</div>
+      <div style="font-size:16px;font-weight:800;margin-top:4px">${escHtml(row?.year_month || '')} · ${escHtml(row?.plate || '')}</div>
     </div>
     <table style="width:100%;border-collapse:collapse">${zebra}</table>
-    <div style="margin-top:14px;background:#0f2744;color:#ffffff;padding:16px 18px">
+    <div style="margin-top:10px;background:#0f2744;color:#ffffff;padding:12px 14px">
       <div style="font-size:9px;letter-spacing:2px;opacity:.75">ÖDENECEK MUTABAKAT</div>
-      <div style="font-size:24px;font-weight:900;margin-top:2px">${escHtml(moneyHtml(t.payable))}</div>
-      <div style="font-size:11px;margin-top:6px;opacity:.9">1. ödeme ${escHtml(moneyHtml(t.term1))} &nbsp;·&nbsp; 2. ödeme ${escHtml(moneyHtml(t.term2))}</div>
+      <div style="font-size:22px;font-weight:900;margin-top:2px">${escHtml(moneyHtml(t.payable))}</div>
+      <div style="font-size:11px;margin-top:4px;opacity:.9">1. ödeme ${escHtml(moneyHtml(t.term1))} &nbsp;·&nbsp; 2. ödeme ${escHtml(moneyHtml(t.term2))}</div>
     </div>
-    <div style="margin-top:36px;padding-top:14px;border-top:1px solid #e2e8f0;font-size:9px;color:#64748b;line-height:1.55">
+    <div style="margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:9px;color:#64748b;line-height:1.45">
       <div style="font-weight:800;color:#0f2744;font-size:10px">${escHtml(co.legalName)}</div>
       ${escHtml(co.address)}<br/>
       ${escHtml(co.district)} · ${escHtml(co.phone)}<br/>
@@ -528,16 +531,21 @@ async function htmlNodeToPdfBlob(
   wrap.remove();
   const pageW = orientation === 'landscape' ? 297 : 210;
   const pageH = orientation === 'landscape' ? 210 : 297;
-  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation });
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation, compress: true });
   let imgW = pageW;
   let imgH = (canvas.height * pageW) / canvas.width;
   const img = canvas.toDataURL('image/png');
   if (fitOnePage) {
-    if (imgH > pageH) {
-      imgW = (pageW * pageH) / imgH;
-      imgH = pageH;
+    const margin = 5;
+    const maxW = pageW - margin * 2;
+    const maxH = pageH - margin * 2;
+    imgW = maxW;
+    imgH = (canvas.height * maxW) / canvas.width;
+    if (imgH > maxH) {
+      imgW = (maxW * maxH) / imgH;
+      imgH = maxH;
     }
-    doc.addImage(img, 'PNG', (pageW - imgW) / 2, 0, imgW, imgH);
+    doc.addImage(img, 'PNG', margin + (maxW - imgW) / 2, margin + (maxH - imgH) / 2, imgW, imgH, undefined, 'FAST');
     return doc.output('blob');
   }
   let y = 0;
@@ -552,7 +560,8 @@ async function htmlNodeToPdfBlob(
 }
 
 async function buildRentalFisPdf(row: any) {
-  return htmlNodeToPdfBlob(rentalFisMarkup(row), 'portrait', true);
+  const withTotals = row?.totals ? row : { ...row, totals: rentalSettlementTotals(row) };
+  return htmlNodeToPdfBlob(rentalFisMarkup(withTotals), 'portrait', true);
 }
 
 function profitabilityPdfMarkup(opts: {
@@ -1300,6 +1309,7 @@ export default function App() {
       stop_count: 0,
       visit_prime: 0,
       extra_work: 0,
+      muavin_fee: 0,
       hgs: 0,
       fuel_charge: 0,
       notes: rentalSettlementForm.notes.trim() || null,
@@ -1316,6 +1326,14 @@ export default function App() {
           ? await supabase.from('rental_settlements').update(rest).eq('id', editingRentalSettlementId)
           : await supabase.from('rental_settlements').insert([rest]);
         error = retry.error;
+      }
+      if (error && /muavin_fee/i.test(error.message || '')) {
+        const { muavin_fee: _m, ...rest } = payload;
+        const retry = editingRentalSettlementId
+          ? await supabase.from('rental_settlements').update(rest).eq('id', editingRentalSettlementId)
+          : await supabase.from('rental_settlements').insert([rest]);
+        error = retry.error;
+        if (!error) alert('Kayıt yazıldı ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
       }
       if (error) throw error;
       setIsRentalSettlementModalOpen(false);
@@ -1396,6 +1414,22 @@ export default function App() {
     }
   };
 
+  const handleSaveRentalVisitUnits = async () => {
+    if (!isAdmin) return;
+    const next: Record<string, number> = {};
+    RENTAL_WORK_GROUPS.forEach(g => {
+      const n = Number(rentalVisitUnits[g.id]);
+      next[g.id] = Number.isFinite(n) && n > 0 ? n : rentalVisitUnit(g.id);
+    });
+    try {
+      await saveAppSetting('rental_visit_units', JSON.stringify(next));
+      setRentalVisitUnits(next);
+      alert('Nokta / uğrama primi kaydedildi. Yeni girişlerde bu tutar kullanılır; 6 ayda bir buradan güncellenir.');
+    } catch (err: any) {
+      alert('Nokta primi yazılamadı: ' + (err.message || 'app_settings tablosunu kontrol edin.'));
+    }
+  };
+
   const handleDeleteRentalTariff = async (id: string) => {
     if (!isAdmin) return;
     if (!window.confirm('Bu il / araç tipi tarifesi silinsin mi?')) return;
@@ -1447,7 +1481,8 @@ export default function App() {
           const rateRaw = excelColExact(row, ['yakit oran']) || excelColFuzzy(row, ['yakit oran']);
           const stopCount = parseLocaleNumber(excelColExact(row, ['ugrm gun', 'nokta sayisi']) || excelColFuzzy(row, ['nokta sayisi', 'ugrm gun', 'nokta']));
           const visitImported = parseLocaleNumber(excelColExact(row, ['ugrama primi']));
-          const visitAuto = stopCount * (meta.visitUnit || 0);
+          const visitAuto = stopCount * rentalVisitUnit(workGroup, rentalVisitUnits);
+          const muavinExcel = parseLocaleNumber(excelColExact(row, ['arac yani calisan', 'muavin', 'muavin ucreti']));
           allRows.push({
             year_month: String(excelColFuzzy(row, ['donem', 'ay']) || fallbackMonth).slice(0, 7),
             province: province || null,
@@ -1462,7 +1497,8 @@ export default function App() {
             work_days: workDays,
             stop_count: stopCount,
             visit_prime: visitImported || visitAuto,
-            extra_work: parseLocaleNumber(excelColExact(row, ['ek/is', 'ek is', 'ek is / diger'])) + parseLocaleNumber(excelColExact(row, ['arac yani calisan'])),
+            extra_work: parseLocaleNumber(excelColExact(row, ['ek/is', 'ek is', 'ek is / diger'])),
+            muavin_fee: muavinExcel > 0.009 ? muavinExcel : (muavinByPlate.get(rentalPlateKey(plate)) || 0),
             hgs: meta.hasHgs ? parseLocaleNumber(excelColExact(row, ['hgs'])) : 0,
             fuel_charge: parseLocaleNumber(excelColFuzzy(row, ['yakit kesintisi'])),
             notes: file.name.replace(/\.xlsx?$/i, ''),
@@ -1479,6 +1515,11 @@ export default function App() {
       if (error && /work_group|status/i.test(error.message || '')) {
         const slim = allRows.map(({ work_group: _g, status: _s, ...rest }) => rest);
         ({ error } = await supabase.from('rental_settlements').insert(slim));
+      }
+      if (error && /muavin_fee/i.test(error.message || '')) {
+        const slim = allRows.map(({ muavin_fee: _m, ...rest }) => rest);
+        ({ error } = await supabase.from('rental_settlements').insert(slim));
+        if (!error) alert('Satırlar yüklendi ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
       }
       if (error) throw error;
       alert(`${allRows.length} mutabakat satırı yüklendi (${files.length} dosya). Fatura ve cariye yazılmadı.`);
@@ -1525,6 +1566,7 @@ export default function App() {
       stop_count: String(r.stop_count ?? ''),
       visit_prime: moneyInputValue(r.visit_prime),
       extra_work: moneyInputValue(r.extra_work),
+      muavin_fee: moneyInputValue(Number(r.muavin_fee) > 0.009 ? r.muavin_fee : (muavinByPlate.get(rentalPlateKey(r.plate)) || 0)),
       hgs: moneyInputValue(r.hgs),
       fuel_charge: moneyInputValue(r.fuel_charge),
       notes: r.notes || ''
@@ -1552,14 +1594,21 @@ export default function App() {
       total_km: parseLocaleNumber(rentalSettlementForm.total_km),
       work_days: meta.hasWorkDays ? parseLocaleNumber(rentalSettlementForm.work_days) : (rentalEditRow.work_days || 0),
       stop_count: stopCount,
-      visit_prime: isAdmin && visitOverride > 0 ? visitOverride : stopCount * (meta.visitUnit || 0),
+      visit_prime: isAdmin && visitOverride > 0 ? visitOverride : stopCount * visitUnitOf(rentalEditRow),
       extra_work: parseLocaleNumber(rentalSettlementForm.extra_work),
+      muavin_fee: parseLocaleNumber(rentalSettlementForm.muavin_fee),
       hgs: meta.hasHgs ? parseLocaleNumber(rentalSettlementForm.hgs) : 0,
       fuel_charge: isAdmin ? parseLocaleNumber(rentalSettlementForm.fuel_charge) : undefined,
       status: rentalEditRow.status === 'approved' ? 'approved' : (rentalEditRow.status === 'draft' ? 'submitted' : rentalEditRow.status)
     };
     Object.keys(payload).forEach(k => payload[k] === undefined && delete payload[k]);
-    const { error } = await supabase.from('rental_settlements').update(payload).eq('id', rentalEditRow.id);
+    let { error } = await supabase.from('rental_settlements').update(payload).eq('id', rentalEditRow.id);
+    if (error && /muavin_fee/i.test(error.message || '')) {
+      const { muavin_fee: _m, ...rest } = payload;
+      const retry = await supabase.from('rental_settlements').update(rest).eq('id', rentalEditRow.id);
+      error = retry.error;
+      if (!error) alert('Kaydedildi ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
+    }
     if (error) {
       alert('Kaydedilemedi: ' + error.message);
       return;
@@ -1842,6 +1891,7 @@ export default function App() {
     stop_count: '',
     visit_prime: '',
     extra_work: '',
+    muavin_fee: '',
     hgs: '',
     fuel_charge: '',
     notes: ''
@@ -1852,6 +1902,7 @@ export default function App() {
   const [rentalFleetMode, setRentalFleetMode] = useState<'add' | 'identity'>('add');
   const [dbRentalSettlements, setDbRentalSettlements] = useState<any[]>([]);
   const [dbRentalTariffs, setDbRentalTariffs] = useState<any[]>([]);
+  const [rentalVisitUnits, setRentalVisitUnits] = useState<Record<string, number>>({});
   const [rentalSettlementSearch, setRentalSettlementSearch] = useState('');
   const [rentalSettlementMonth, setRentalSettlementMonth] = useState(getPreviousYearMonth);
   const [rentalReportRow, setRentalReportRow] = useState<any | null>(null);
@@ -1879,6 +1930,7 @@ export default function App() {
   const [rentalStatusFilter, setRentalStatusFilter] = useState<'all' | 'draft' | 'submitted' | 'approved'>('all');
   const [rentalContractorFilter, setRentalContractorFilter] = useState('');
   const [rentalFuelMissingOnly, setRentalFuelMissingOnly] = useState(false);
+  const [rentalMuavinMissingOnly, setRentalMuavinMissingOnly] = useState(false);
   const rentalSyncingRef = useRef(false);
   const [cashOpening, setCashOpening] = useState(CASH_BOOK_OPENING);
   const [cashOpeningAsOf, setCashOpeningAsOf] = useState(CASH_BOOK_START);
@@ -2128,6 +2180,7 @@ export default function App() {
       if (Object.prototype.hasOwnProperty.call(settings, 'cash_opening_base')) {
         setCashOpeningBase(cleanNumber(settings.cash_opening_base));
       }
+      setRentalVisitUnits(parseRentalVisitUnits(settings.rental_visit_units));
       const savedAsOf = String(settings.cash_opening_as_of || '').slice(0, 10);
       const hasOpening = Object.prototype.hasOwnProperty.call(settings, 'cash_opening') && String(settings.cash_opening ?? '') !== '';
       const savedOpening = cleanNumber(settings.cash_opening);
@@ -2634,7 +2687,8 @@ export default function App() {
   };
 
   const [isNewSaleModalOpen, setIsNewSaleModalOpen] = useState(false);
-  const [newSaleFormData, setNewSaleFormData] = useState({
+  const [editingSaleId, setEditingSaleId] = useState<string | number | null>(null);
+  const emptySaleForm = () => ({
     customerName: '',
     invoiceNo: '',
     amount: '',
@@ -2642,6 +2696,7 @@ export default function App() {
     issueDate: new Date().toISOString().split('T')[0],
     dueDate: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]
   });
+  const [newSaleFormData, setNewSaleFormData] = useState(emptySaleForm);
 
   const [isNewReceiptModalOpen, setIsNewReceiptModalOpen] = useState(false);
   const [newReceiptFormData, setNewReceiptFormData] = useState({
@@ -5946,6 +6001,21 @@ export default function App() {
     }
   };
 
+  const openEditSaleModal = (sale: any) => {
+    if (!isAdmin || !sale?.id) return;
+    const cust = sale.customerName && sale.customerName !== 'Eşleşmeyen müşteri' ? String(sale.customerName) : '';
+    setEditingSaleId(sale.id);
+    setNewSaleFormData({
+      customerName: cust,
+      invoiceNo: String(sale.cleanInvoiceNo || '').trim(),
+      amount: String(sale.total_amount ?? ''),
+      description: String(sale.description || ''),
+      issueDate: sanitizeDate(sale.issue_date) || new Date().toISOString().split('T')[0],
+      dueDate: sanitizeDate(sale.due_date) || new Date().toISOString().split('T')[0]
+    });
+    setIsNewSaleModalOpen(true);
+  };
+
   const handleSaveNewReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = cleanNumber(newReceiptFormData.amount);
@@ -6992,10 +7062,31 @@ export default function App() {
     return s;
   }, [dbAracVehicles]);
 
+  const muavinByPlate = useMemo(() => {
+    const m = new Map<string, number>();
+    (dbAracVehicles || []).forEach((v: any) => {
+      const k = rentalPlateKey(v.plate);
+      const fee = Number(v.muavin_fee) || 0;
+      if (k && fee > 0.009) m.set(k, fee);
+    });
+    return m;
+  }, [dbAracVehicles]);
+
+  const visitUnitOf = (rowOrGroup: any) =>
+    rentalVisitUnit(typeof rowOrGroup === 'string' ? rowOrGroup : rentalRowGroup(rowOrGroup), rentalVisitUnits);
+
+  const rentalRowTotals = (row: any) =>
+    rentalSettlementTotals(row, {
+      visitUnit: visitUnitOf(row),
+      muavin: Number(row?.muavin_fee) > 0.009
+        ? Number(row.muavin_fee)
+        : (muavinByPlate.get(rentalPlateKey(row?.plate)) || 0)
+    });
+
   const rentalSettlementRows = useMemo(() => {
     const term = rentalSettlementSearch.toLocaleLowerCase('tr-TR').trim();
     return (dbRentalSettlements || [])
-      .map((r: any) => ({ ...r, totals: rentalSettlementTotals(r) }))
+      .map((r: any) => ({ ...r, totals: rentalRowTotals(r) }))
       .filter((r: any) => {
         if (rentalWorkGroup && rentalRowGroup(r) !== rentalWorkGroup) return false;
         if (rentalSettlementMonth && String(r.year_month || '') !== rentalSettlementMonth) return false;
@@ -7004,6 +7095,10 @@ export default function App() {
         if (rentalFuelMissingOnly) {
           const fromUs = fuelFromUsPlates.has(rentalPlateKey(r.plate));
           if (!fromUs || cleanNumber(r.fuel_charge) > 0.009) return false;
+        }
+        if (rentalMuavinMissingOnly) {
+          const due = muavinByPlate.get(rentalPlateKey(r.plate)) || 0;
+          if (due < 0.009 || cleanNumber(r.muavin_fee) > 0.009) return false;
         }
         if (!term) return true;
         return `${r.plate} ${r.contractor_name} ${r.province || ''} ${r.region || ''} ${r.vehicle_type || ''}`.toLocaleLowerCase('tr-TR').includes(term);
@@ -7014,7 +7109,7 @@ export default function App() {
         if (rentalListSort === 'amount') return (b.totals?.payable || 0) - (a.totals?.payable || 0);
         return String(a.contractor_name || '').localeCompare(String(b.contractor_name || ''), 'tr') || String(a.plate || '').localeCompare(String(b.plate || ''), 'tr');
       });
-  }, [dbRentalSettlements, rentalSettlementSearch, rentalSettlementMonth, rentalWorkGroup, rentalStatusFilter, rentalContractorFilter, rentalListSort, rentalFuelMissingOnly, fuelFromUsPlates]);
+  }, [dbRentalSettlements, rentalSettlementSearch, rentalSettlementMonth, rentalWorkGroup, rentalStatusFilter, rentalContractorFilter, rentalListSort, rentalFuelMissingOnly, rentalMuavinMissingOnly, fuelFromUsPlates, muavinByPlate, rentalVisitUnits]);
 
   const rentalGroupMonthRows = useMemo(() => {
     return (dbRentalSettlements || [])
@@ -7023,8 +7118,8 @@ export default function App() {
         if (rentalSettlementMonth && String(r.year_month || '') !== rentalSettlementMonth) return false;
         return true;
       })
-      .map((r: any) => ({ ...r, totals: rentalSettlementTotals(r) }));
-  }, [dbRentalSettlements, rentalWorkGroup, rentalSettlementMonth]);
+      .map((r: any) => ({ ...r, totals: rentalRowTotals(r) }));
+  }, [dbRentalSettlements, rentalWorkGroup, rentalSettlementMonth, muavinByPlate, rentalVisitUnits]);
 
   const rentalFuelTrack = useMemo(() => {
     let fromUs = 0;
@@ -7037,9 +7132,21 @@ export default function App() {
     return { fromUs, missing };
   }, [rentalGroupMonthRows, fuelFromUsPlates]);
 
+  const rentalMuavinTrack = useMemo(() => {
+    let due = 0;
+    let missing = 0;
+    (rentalGroupMonthRows || []).forEach((r: any) => {
+      const fee = muavinByPlate.get(rentalPlateKey(r.plate)) || 0;
+      if (fee < 0.009) return;
+      due += 1;
+      if (cleanNumber(r.muavin_fee) < 0.009) missing += 1;
+    });
+    return { due, missing };
+  }, [rentalGroupMonthRows, muavinByPlate]);
+
   const rentalGroupSummary = useMemo(() => {
     return rentalGroupMonthRows.reduce((acc: any, r: any) => {
-      const t = r.totals || rentalSettlementTotals(r);
+      const t = r.totals || rentalRowTotals(r);
       acc.payable = roundMoney(acc.payable + (t.payable || 0));
       acc.term1 = roundMoney(acc.term1 + (t.term1 || 0));
       acc.term2 = roundMoney(acc.term2 + (t.term2 || 0));
@@ -7095,8 +7202,9 @@ export default function App() {
         total_km: parseLocaleNumber(rentalSettlementForm.total_km),
         work_days: meta.hasWorkDays ? parseLocaleNumber(rentalSettlementForm.work_days) : (rentalEditRow.work_days || 0),
         stop_count: stopCount,
-        visit_prime: visitOverride > 0 ? visitOverride : stopCount * (meta.visitUnit || 0),
+        visit_prime: visitOverride > 0 ? visitOverride : stopCount * visitUnitOf(rentalEditRow),
         extra_work: parseLocaleNumber(rentalSettlementForm.extra_work),
+        muavin_fee: parseLocaleNumber(rentalSettlementForm.muavin_fee),
         hgs: meta.hasHgs ? parseLocaleNumber(rentalSettlementForm.hgs) : 0,
         fuel_charge: parseLocaleNumber(rentalSettlementForm.fuel_charge),
         status: rentalEditRow.status === 'approved' ? 'approved' : 'submitted'
@@ -7147,8 +7255,9 @@ export default function App() {
         total_km: parseLocaleNumber(rentalSettlementForm.total_km),
         work_days: meta.hasWorkDays ? parseLocaleNumber(rentalSettlementForm.work_days) : (rentalEditRow.work_days || 0),
         stop_count: stopCount,
-        visit_prime: visitOverride > 0 ? visitOverride : stopCount * (meta.visitUnit || 0),
+        visit_prime: visitOverride > 0 ? visitOverride : stopCount * visitUnitOf(rentalEditRow),
         extra_work: parseLocaleNumber(rentalSettlementForm.extra_work),
+        muavin_fee: parseLocaleNumber(rentalSettlementForm.muavin_fee),
         hgs: meta.hasHgs ? parseLocaleNumber(rentalSettlementForm.hgs) : 0,
         fuel_charge: parseLocaleNumber(rentalSettlementForm.fuel_charge),
         status: 'approved'
@@ -7183,7 +7292,7 @@ export default function App() {
       let name = rentalFisFileName(r);
       if (used.has(name)) name = name.replace(/\.pdf$/i, `_${used.size}.pdf`);
       used.add(name);
-      zip.file(name, await buildRentalFisPdf({ ...r, totals: r.totals || rentalSettlementTotals(r) }));
+      zip.file(name, await buildRentalFisPdf({ ...r, totals: r.totals || rentalRowTotals(r) }));
     }
     const blob = await zip.generateAsync({ type: 'blob' });
     const folder = `Mutabakat_fisleri_${rentalGroupLabel.replace(/\s+/g, '_')}_${rentalSettlementMonth || 'ay'}.zip`;
@@ -7264,6 +7373,7 @@ export default function App() {
             stop_count: 0,
             visit_prime: 0,
             extra_work: 0,
+            muavin_fee: 0,
             hgs: 0,
             fuel_charge: 0,
             notes: src?.notes || v.notes || null,
@@ -7287,6 +7397,11 @@ export default function App() {
         if (error && /work_group|status/i.test(error.message || '')) {
           const slim = toInsert.map(({ work_group: _g, status: _s, ...rest }) => rest);
           ({ data, error } = await supabase.from('rental_settlements').insert(slim).select());
+        }
+        if (error && /muavin_fee/i.test(error.message || '')) {
+          const slim = toInsert.map(({ muavin_fee: _m, ...rest }) => rest);
+          ({ data, error } = await supabase.from('rental_settlements').insert(slim).select());
+          if (!error && !silent) alert('Plakalar açıldı ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
         }
         if (error) {
           if (!silent) alert('Filodan eklenemedi: ' + error.message);
@@ -7336,7 +7451,7 @@ export default function App() {
     }
     const header = [['ARAÇ MUTABAKAT RAPORU', rentalGroupLabel, useRows[0].year_month], []];
     const body = useRows.map((r: any) => {
-      const t = r.totals || rentalSettlementTotals(r);
+      const t = r.totals || rentalRowTotals(r);
       return [
         r.plate,
         r.contractor_name,
@@ -7347,6 +7462,7 @@ export default function App() {
         t.fuelIncome,
         cleanNumber(r.visit_prime),
         cleanNumber(r.extra_work),
+        t.muavin || 0,
         cleanNumber(r.hgs),
         cleanNumber(r.fuel_charge),
         t.brut,
@@ -7359,7 +7475,7 @@ export default function App() {
     });
     writeExcelAoa([
       ...header,
-      ['Plaka', 'Fatura kesen', 'Bölge', 'Kira', 'Yakıt oran', 'KM', 'Yakıt geliri', 'Uğrama primi', 'Ek iş', 'HGS', 'Yakıt kesintisi', 'Brüt', 'KDV', 'Tevkifat', 'Ödenecek', '1. Ödeme', '2. Ödeme'],
+      ['Plaka', 'Fatura kesen', 'Bölge', 'Kira', 'Yakıt oran', 'KM', 'Yakıt geliri', 'Uğrama primi', 'Ek iş', 'Muavin', 'HGS', 'Yakıt kesintisi', 'Brüt', 'KDV', 'Tevkifat', 'Ödenecek', '1. Ödeme', '2. Ödeme'],
       ...body
     ], `Mutabakat_${contractorName}_${useRows[0].year_month || ''}.xlsx`, 'Mutabakat');
   };
@@ -7395,6 +7511,7 @@ export default function App() {
       'Uğrama primi',
       ...(meta.hasHgs ? ['HGS'] : []),
       'Ek iş',
+      'Muavin',
       'Yakıt kesintisi',
       'Brüt',
       'KDV',
@@ -7409,7 +7526,7 @@ export default function App() {
       const km = cleanNumber(r.total_km);
       const days = cleanNumber(r.work_days);
       const stops = cleanNumber(r.stop_count);
-      const t = r.totals || rentalSettlementTotals(r);
+      const t = r.totals || rentalRowTotals(r);
       const monthly = rentalMonthlyRent(r);
       const gaps: string[] = [];
       if (km < 0.5) gaps.push('KM yok');
@@ -7431,6 +7548,7 @@ export default function App() {
         formatMoneyTR(rentalVisitMoney(r)),
         ...(meta.hasHgs ? [formatMoneyTR(cleanNumber(r.hgs))] : []),
         formatMoneyTR(cleanNumber(r.extra_work)),
+        formatMoneyTR(t.muavin || 0),
         formatMoneyTR(cleanNumber(r.fuel_charge)),
         formatMoneyTR(t.brut),
         formatMoneyTR(t.kdv),
@@ -8463,7 +8581,11 @@ export default function App() {
                     <input type="file" accept=".xlsx,.xls" onChange={handleImportSalesInvoicesExcel} className="hidden" />
                   </label>
                   <button 
-                    onClick={() => setIsNewSaleModalOpen(true)}
+                    onClick={() => {
+                      setEditingSaleId(null);
+                      setNewSaleFormData(emptySaleForm());
+                      setIsNewSaleModalOpen(true);
+                    }}
                     className="bg-[#009fe3] hover:bg-[#0087c2] text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
                     <Plus className="w-4 h-4" /> Manuel Satış Ekle
                   </button>
@@ -8595,6 +8717,14 @@ export default function App() {
                               Tahsil edildi
                           </span>
                             {isAdmin && (
+                              <>
+                              <button
+                                type="button"
+                                onClick={() => openEditSaleModal(sale)}
+                                className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline"
+                              >
+                                Düzenle
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleSetSalePaidStatus(sale, 'unpaid')}
@@ -8602,6 +8732,7 @@ export default function App() {
                               >
                                 Açığa al
                               </button>
+                              </>
                             )}
                           </div>
                         ) : (
@@ -8614,6 +8745,13 @@ export default function App() {
                               >
                                 <Coins className="w-3.5 h-3.5" /> Tahsil et
                             </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditSaleModal(sale)}
+                                className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline"
+                              >
+                                Düzenle
+                              </button>
                             </div>
                           )
                         )}
@@ -12063,11 +12201,11 @@ export default function App() {
       )}
 
       {isNewSaleModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => setIsNewSaleModalOpen(false))}>
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => { setIsNewSaleModalOpen(false); setEditingSaleId(null); })}>
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
             <div className="flex justify-between items-center pb-4 border-b border-slate-100">
-              <h3 className="font-bold text-slate-900 text-base">Yeni Satış Faturası Ekle</h3>
-              <button onClick={() => setIsNewSaleModalOpen(false)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+              <h3 className="font-bold text-slate-900 text-base">{editingSaleId ? 'Satış faturasını düzenle' : 'Yeni Satış Faturası Ekle'}</h3>
+              <button onClick={() => { setIsNewSaleModalOpen(false); setEditingSaleId(null); }} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={async e => {
               e.preventDefault();
@@ -12082,18 +12220,23 @@ export default function App() {
                   total_amount: amt,
                   issue_date: newSaleFormData.issueDate,
                   due_date: newSaleFormData.dueDate,
-                  status: 'unpaid',
                   description: (newSaleFormData.description || '').trim() || null
                 };
-                let { error } = await supabase.from('invoices').insert([row]);
+                if (!editingSaleId) row.status = 'unpaid';
+                const save = (data: any) =>
+                  editingSaleId
+                    ? supabase.from('invoices').update(data).eq('id', editingSaleId)
+                    : supabase.from('invoices').insert([data]);
+                let { error } = await save(row);
                 if (error && /description/i.test(String(error.message || ''))) {
                   const { description: _d, ...rest } = row;
-                  const second = await supabase.from('invoices').insert([rest]);
+                  const second = await save(rest);
                   error = second.error;
                 }
                 if (error) throw error;
-                alert('Satış faturası eklendi!');
+                alert(editingSaleId ? 'Satış faturası güncellendi.' : 'Satış faturası eklendi!');
                 setIsNewSaleModalOpen(false);
+                setEditingSaleId(null);
                 loadPortalData();
               } catch (err: any) { alert('Hata: ' + err.message); }
             }} className="mt-4 space-y-3 text-xs">
@@ -12140,8 +12283,8 @@ export default function App() {
                 <PortalInput type="text" placeholder="Fatura açıklaması" value={newSaleFormData.description} onChange={e => setNewSaleFormData({ ...newSaleFormData, description: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" />
               </div>
               <div className="pt-2 flex gap-3">
-                <button type="button" onClick={() => setIsNewSaleModalOpen(false)} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
-                <button type="submit" className="w-1/2 py-2 rounded-lg bg-blue-600 text-white font-medium">Kaydet</button>
+                <button type="button" onClick={() => { setIsNewSaleModalOpen(false); setEditingSaleId(null); }} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
+                <button type="submit" className="w-1/2 py-2 rounded-lg bg-blue-600 text-white font-medium">{editingSaleId ? 'Güncelle' : 'Kaydet'}</button>
               </div>
             </form>
           </div>
@@ -12873,7 +13016,8 @@ export default function App() {
           const adminGrace = isAdmin && rentalAdminCanEditMonth(rentalEditRow?.year_month || rentalSettlementMonth);
           const locked = !canEditMod('rental_settlements') || rentalRowLockedForUser(rentalEditRow, currentUserRole);
           const stopCount = parseLocaleNumber(rentalSettlementForm.stop_count);
-          const live = rentalEditRow ? rentalSettlementTotals({
+          const unit = visitUnitOf(rentalEditRow || rentalWorkGroup);
+          const live = rentalEditRow ? rentalRowTotals({
             ...rentalEditRow,
             work_group: rentalWorkGroup,
             rent_amount: parseLocaleNumber(rentalSettlementForm.rent_amount || rentalEditRow.rent_amount),
@@ -12882,8 +13026,9 @@ export default function App() {
             total_km: parseLocaleNumber(rentalSettlementForm.total_km),
             work_days: parseLocaleNumber(rentalSettlementForm.work_days),
             stop_count: stopCount,
-            visit_prime: isAdmin ? (parseLocaleNumber(rentalSettlementForm.visit_prime) || stopCount * meta.visitUnit) : stopCount * meta.visitUnit,
+            visit_prime: isAdmin ? (parseLocaleNumber(rentalSettlementForm.visit_prime) || stopCount * unit) : stopCount * unit,
             extra_work: parseLocaleNumber(rentalSettlementForm.extra_work),
+            muavin_fee: parseLocaleNumber(rentalSettlementForm.muavin_fee),
             hgs: parseLocaleNumber(rentalSettlementForm.hgs),
             fuel_charge: parseLocaleNumber(rentalSettlementForm.fuel_charge)
           }) : null;
@@ -13004,6 +13149,15 @@ export default function App() {
                       Yakıt bizden {rentalFuelTrack.fromUs} · eksik {rentalFuelTrack.missing}
                     </button>
                   )}
+                  {rentalMuavinTrack.due > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRentalMuavinMissingOnly(v => !v)}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${rentalMuavinMissingOnly ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-800 border-slate-200'}`}
+                    >
+                      Muavin {rentalMuavinTrack.due} · eksik {rentalMuavinTrack.missing}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleDownloadRentalKontrolExcel}
@@ -13056,7 +13210,7 @@ export default function App() {
                         </tr>
                       )}
                       {rentalSettlementRows.map((r: any, idx: number) => {
-                        const t = r.totals || rentalSettlementTotals(r);
+                        const t = r.totals || rentalRowTotals(r);
                         const st = r.status || 'draft';
                         const on = rentalEditRow?.id === r.id;
                         const showGroup = rentalListSort === 'contractor' && (idx === 0 || r.contractor_name !== rentalSettlementRows[idx - 1].contractor_name);
@@ -13072,6 +13226,11 @@ export default function App() {
                                   cleanNumber(r.fuel_charge) < 0.009
                                     ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">yakıt yok</span>
                                     : <span className="ml-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">işlendi</span>
+                                )}
+                                {muavinByPlate.has(rentalPlateKey(r.plate)) && (
+                                  cleanNumber(r.muavin_fee) < 0.009
+                                    ? <span className="ml-1 text-[10px] font-bold text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded-full">muavin yok</span>
+                                    : <span className="ml-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">muavin</span>
                                 )}
                               </td>
                               <td className="py-2 px-3 font-semibold text-slate-800">{r.contractor_name}<span className="block text-[10px] font-medium text-slate-400">{r.province || r.region}</span></td>
@@ -13116,11 +13275,34 @@ export default function App() {
                       <div className="grid grid-cols-2 gap-2">
                         <label className="block"><span className="text-[10px] font-bold text-slate-500">Yapılan KM</span><PortalInput value={rentalSettlementForm.total_km} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, total_km: e.target.value })} className={entryCls} inputMode="numeric" /></label>
                         {meta.hasWorkDays && <label className="block"><span className="text-[10px] font-bold text-slate-500">Çalışma gün</span><PortalInput value={rentalSettlementForm.work_days} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, work_days: e.target.value })} className={entryCls} inputMode="numeric" /></label>}
-                        <label className="block"><span className="text-[10px] font-bold text-slate-500">{meta.stopLabel}</span><PortalInput value={rentalSettlementForm.stop_count} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, stop_count: e.target.value, visit_prime: moneyInputValue(parseLocaleNumber(e.target.value) * meta.visitUnit) })} className={entryCls} inputMode="numeric" /></label>
+                        <label className="block"><span className="text-[10px] font-bold text-slate-500">{meta.stopLabel}</span><PortalInput value={rentalSettlementForm.stop_count} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, stop_count: e.target.value, visit_prime: moneyInputValue(parseLocaleNumber(e.target.value) * unit) })} className={entryCls} inputMode="numeric" /></label>
                         {meta.hasHgs && <label className="block"><span className="text-[10px] font-bold text-slate-500">HGS ₺</span><PortalInput value={rentalSettlementForm.hgs} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, hgs: e.target.value })} className={entryCls} inputMode="decimal" /></label>}
                         <label className="block"><span className="text-[10px] font-bold text-slate-500">Ek iş ₺</span><PortalInput value={rentalSettlementForm.extra_work} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, extra_work: e.target.value })} onBlur={e => setRentalSettlementForm(f => ({ ...f, extra_work: moneyInputValue(e.target.value) }))} className={entryCls} inputMode="decimal" /></label>
+                        <label className="block">
+                          <span className="text-[10px] font-bold text-slate-500">
+                            Muavin ücreti ₺
+                            {(() => {
+                              const due = muavinByPlate.get(rentalPlateKey(rentalEditRow.plate)) || 0;
+                              const done = parseLocaleNumber(rentalSettlementForm.muavin_fee);
+                              if (due > 0.009 && done < 0.009) return ' · eksik';
+                              return '';
+                            })()}
+                          </span>
+                          <PortalInput
+                            value={rentalSettlementForm.muavin_fee}
+                            disabled={locked}
+                            onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, muavin_fee: e.target.value })}
+                            onBlur={e => setRentalSettlementForm(f => ({ ...f, muavin_fee: moneyInputValue(e.target.value) }))}
+                            className={(() => {
+                              const due = muavinByPlate.get(rentalPlateKey(rentalEditRow.plate)) || 0;
+                              const done = parseLocaleNumber(rentalSettlementForm.muavin_fee);
+                              return due > 0.009 && done < 0.009 ? `${entryCls} border-rose-300` : entryCls;
+                            })()}
+                            inputMode="decimal"
+                          />
+                        </label>
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-1">{meta.stopLabel} × {meta.visitUnit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * meta.visitUnit)} uğrama (otomatik)</p>
+                      <p className="text-[10px] text-slate-400 mt-1">{meta.stopLabel} × {unit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * unit)} uğrama (otomatik). Muavin alt yüklenici geliridir; ek işe karışmaz.</p>
                     </div>
                     {isAdmin && (
                       <div>
@@ -13144,7 +13326,7 @@ export default function App() {
                       <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-3">
                         <div className="text-[10px] font-bold uppercase text-slate-400">Ödenecek mutabakat</div>
                         <div className="text-xl font-black tabular-nums">{money(live.payable)}</div>
-                        <div className="text-[11px] text-slate-500 mt-1">Yakıt geliri {money(live.fuelIncome)} · brüt {money(live.brut)} · KDV {money(live.kdv)} · tevkifat {money(live.stoppage)}</div>
+                        <div className="text-[11px] text-slate-500 mt-1">Yakıt geliri {money(live.fuelIncome)} · muavin {money(live.muavin || 0)} · brüt {money(live.brut)} · KDV {money(live.kdv)} · tevkifat {money(live.stoppage)}</div>
                       </div>
                     )}
                     <div className="flex flex-wrap gap-2">
@@ -13360,6 +13542,22 @@ export default function App() {
                 <button type="button" onClick={() => setIsRentalTariffModalOpen(false)} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
                 <button type="submit" className="w-1/2 py-2 rounded-lg bg-[#009fe3] text-white font-bold">Kaydet</button>
               </div>
+              <div className="pt-3 mt-1 border-t border-slate-100 space-y-2">
+                <div className="font-bold text-slate-800">Nokta / uğrama primi ₺</div>
+                <p className="text-[11px] text-slate-500">Mağazada nokta sayısı × bu tutar. Yemekte uğrama gün × bu tutar. Yaklaşık 6 ayda bir buradan yenilenir; satırdaki uğrama override ayrı kalır.</p>
+                {RENTAL_WORK_GROUPS.map(g => (
+                  <label key={g.id} className="block">
+                    <span className="text-[10px] font-bold text-slate-500">{g.label}</span>
+                    <PortalInput
+                      value={String(rentalVisitUnits[g.id] ?? rentalVisitUnit(g.id))}
+                      onChange={e => setRentalVisitUnits({ ...rentalVisitUnits, [g.id]: parseLocaleNumber(e.target.value) })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      inputMode="decimal"
+                    />
+                  </label>
+                ))}
+                <button type="button" onClick={() => void handleSaveRentalVisitUnits()} className="w-full py-2 rounded-lg border border-slate-900 text-slate-900 text-sm font-bold">Nokta primini kaydet</button>
+              </div>
             </form>
           </div>
         )}
@@ -13410,7 +13608,7 @@ export default function App() {
 
         {rentalReportRow && (() => {
           const r = rentalReportRow;
-          const t = r.totals || rentalSettlementTotals(r);
+          const t = r.totals || rentalRowTotals(r);
           const money = (n: number) => `${n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
           return (
             <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[60] flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => setRentalReportRow(null))}>
@@ -13436,7 +13634,8 @@ export default function App() {
                     ['KM / gün / nokta', `${cleanNumber(r.total_km).toLocaleString('tr-TR')} · ${cleanNumber(r.work_days)} · ${cleanNumber(r.stop_count)}`],
                     ['Yakıt geliri', money(t.fuelIncome)],
                     ['Uğrama', money(cleanNumber(r.visit_prime))],
-                    ['Ek', money(cleanNumber(r.extra_work))],
+                    ['Ek iş', money(cleanNumber(r.extra_work))],
+                    ['Muavin ücreti', money(t.muavin || 0)],
                     ['HGS', money(cleanNumber(r.hgs))],
                     ['Yakıt kesintisi', money(cleanNumber(r.fuel_charge))],
                     ['Brüt / KDV / tevkifat', `${money(t.brut)} · ${money(t.kdv)} · ${money(t.stoppage)}`]
@@ -13460,7 +13659,7 @@ export default function App() {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={async () => downloadBlob(await buildRentalFisPdf(r), rentalFisFileName(r))}
+                    onClick={async () => downloadBlob(await buildRentalFisPdf({ ...r, totals: t }), rentalFisFileName(r))}
                     className="flex-1 py-2 rounded-lg bg-slate-800 text-white text-xs font-bold"
                   >
                     PDF indir

@@ -77,7 +77,8 @@ export function buildRentalFleetRoster(vehicles: any[], assignments: any[], grou
       plate: String(v.plate || '').trim(),
       plateKey: rentalPlateKey(v.plate),
       contractor_name: String(v.contractor_name || '').trim(),
-      notes: v.notes || null
+      notes: v.notes || null,
+      muavin_fee: Number(v.muavin_fee) || 0
     }))
     .filter((v: any) => {
       if (!v.plateKey || seen.has(v.plateKey)) return false;
@@ -137,6 +138,33 @@ export const RENTAL_WORK_GROUPS = [
   { id: 'dogu_marmara_yemek', label: 'Doğu Marmara Yemek', rentMode: 'daily' as const, visitUnit: 205, hasHgs: true, hasWorkDays: true, stopLabel: 'Uğrama gün' }
 ] as const;
 
+export const DEFAULT_VISIT_UNITS: Record<string, number> = {
+  magazalar: 35,
+  bati_marmara_yemek: 355,
+  dogu_marmara_yemek: 205
+};
+
+export function parseRentalVisitUnits(raw: any): Record<string, number> {
+  let o: any = raw;
+  if (typeof raw === 'string') {
+    try { o = JSON.parse(raw); } catch { o = {}; }
+  }
+  const out: Record<string, number> = {};
+  RENTAL_WORK_GROUPS.forEach(g => {
+    const n = Number(o?.[g.id]);
+    if (Number.isFinite(n) && n > 0) out[g.id] = n;
+  });
+  return out;
+}
+
+export function rentalVisitUnit(groupId: string | undefined | null, overrides?: Record<string, number>) {
+  const id = String(groupId || '');
+  const o = overrides?.[id];
+  if (o != null && Number(o) > 0) return Number(o);
+  if (DEFAULT_VISIT_UNITS[id] != null) return DEFAULT_VISIT_UNITS[id];
+  return rentalGroupMeta(id).visitUnit || 0;
+}
+
 export function rentalGroupMeta(id: string | undefined | null) {
   return RENTAL_WORK_GROUPS.find(g => g.id === id) || RENTAL_WORK_GROUPS[0];
 }
@@ -164,19 +192,29 @@ export function rentalMonthlyRent(row: any) {
   return rent;
 }
 
-export function rentalVisitMoney(row: any) {
+export function rentalVisitMoney(row: any, visitUnit?: number) {
   const stored = Number(row?.visit_prime) || 0;
   if (stored > 0) return r2(stored);
-  const meta = rentalGroupMeta(rentalRowGroup(row));
-  return r2((Number(row?.stop_count) || 0) * (meta.visitUnit || 0));
+  const unit = visitUnit != null && visitUnit > 0 ? visitUnit : rentalGroupMeta(rentalRowGroup(row)).visitUnit;
+  return r2((Number(row?.stop_count) || 0) * (unit || 0));
 }
 
-export function rentalSettlementTotals(row: any) {
+export function rentalMuavinFee(row: any, plateFee?: number) {
+  const stored = Number(row?.muavin_fee);
+  if (Number.isFinite(stored) && stored > 0.009) return r2(stored);
+  const fromPlate = Number(plateFee);
+  if (Number.isFinite(fromPlate) && fromPlate > 0.009) return r2(fromPlate);
+  return 0;
+}
+
+export function rentalSettlementTotals(row: any, opts?: { visitUnit?: number; muavin?: number }) {
   const fuelIncome = rentalFuelIncome(row?.total_km, row?.fuel_rate, row?.fuel_unit_price);
+  const muavin = rentalMuavinFee(row, opts?.muavin);
   const brut = r2(
     rentalMonthlyRent(row)
-    + rentalVisitMoney(row)
+    + rentalVisitMoney(row, opts?.visitUnit)
     + (Number(row?.extra_work) || 0)
+    + muavin
     + (Number(row?.hgs) || 0)
     + fuelIncome
     - (Number(row?.fuel_charge) || 0)
@@ -187,6 +225,7 @@ export function rentalSettlementTotals(row: any) {
   const term1 = r2(payable / 2);
   return {
     fuelIncome,
+    muavin,
     brut,
     kdv,
     stoppage,
