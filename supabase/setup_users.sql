@@ -118,12 +118,6 @@ set role = 'reporter', rental_work_group = null
 from auth.users u
 where u.id = p.id and lower(u.email) = 'rapor@tazeyol.com.tr';
 
-update public.profiles p
-set role = 'saha'
-from auth.users u
-where u.id = p.id
-  and lower(u.email) in ('magaza@tazeyol.com.tr', 'batiyemek@tazeyol.com.tr', 'doguyemek@tazeyol.com.tr');
-
 update public.profiles
 set role = 'saha'
 where role = 'reporter'

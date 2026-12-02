@@ -14,6 +14,7 @@ export const PORTAL_MODULES = [
   { id: 'customers', label: 'Müşteri kartları' },
   { id: 'collections', label: 'Müşteri tahsilatları' },
   { id: 'subcontractors', label: 'Hakediş faturaları' },
+  { id: 'incoming_invoices', label: 'Gelen faturalar' },
   { id: 'sub_accounts', label: 'Alt yüklenici cari' },
   { id: 'sub_ibans', label: 'Alt yüklenici tanımları' },
   { id: 'payments', label: 'Banka ödeme talimatı' },
@@ -49,7 +50,7 @@ export const PORTAL_MENU_GROUPS: {
     id: 'sub',
     label: 'Alt yüklenici',
     items: [
-      { id: 'incoming_invoices', label: 'Gelen faturalar', follows: 'subcontractors' },
+      { id: 'incoming_invoices', label: 'Gelen faturalar' },
       { id: 'subcontractors', label: 'Hakediş faturaları' },
       { id: 'payments', label: 'Banka ödeme talimatı' },
       { id: 'sub_accounts', label: 'Cari kartları' },
@@ -131,6 +132,11 @@ export function moduleAccessLevel(
   const direct = access[mod];
   if (direct === 'view' || direct === 'edit') return direct;
   return '';
+}
+
+/** Gelen fatura kendi yetkisidir. Kayıtta yoksa eski hesaplar hakediş yetkisini kullanır. */
+export function incomingInvoiceAccess(access: Record<string, AccessLevel>): AccessLevel | '' {
+  return moduleAccessLevel(access, 'incoming_invoices') || moduleAccessLevel(access, 'subcontractors');
 }
 
 export function roleCanView(

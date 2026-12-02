@@ -46,7 +46,7 @@ import {
   Inbox
 } from 'lucide-react';
 import { supabase } from './supabase';
-import { fetchProfile, PORTAL_MODULES, normalizeGroups, normalizeAccess, roleCanView, needsFinanceData, moduleAccessLevel, portalAccessBrief, type AccessLevel } from './auth';
+import { fetchProfile, PORTAL_MODULES, normalizeGroups, normalizeAccess, roleCanView, needsFinanceData, moduleAccessLevel, incomingInvoiceAccess, portalAccessBrief, type AccessLevel } from './auth';
 import UserAccessPanel from './UserAccessPanel';
 import { fetchAllRows, matchCustomer, resolveInvoiceCustomer, invoiceBelongsToCustomer, isLegacyCrcInvoice, isCrcTahsilatDoc, isCrcSalesInvoiceDoc, retitleInvoiceCustomer, findCrcCustomer, findMigrosCustomer, findAtifCustomer, findIdealTarimCustomer, eylulMisfiledOwner, isCustomerMoneyInvoice, extractSalesInvoiceKeys, type Customer } from './db';
 import {
@@ -1743,7 +1743,7 @@ export default function App() {
     }
     if (mod === 'special_plate_report') return false;
     if (mod === 'incoming_invoices') {
-      const a = moduleAccessLevel(portalAccess, 'subcontractors');
+      const a = incomingInvoiceAccess(portalAccess);
       return a === 'view' || a === 'edit';
     }
     const a = moduleAccessLevel(portalAccess, mod);
@@ -1753,7 +1753,7 @@ export default function App() {
     if (mod === 'users') return isAdmin;
     if (isAdmin) return true;
     if (isReporter) return false;
-    if (mod === 'incoming_invoices') return moduleAccessLevel(portalAccess, 'subcontractors') === 'edit';
+    if (mod === 'incoming_invoices') return incomingInvoiceAccess(portalAccess) === 'edit';
     return moduleAccessLevel(portalAccess, mod) === 'edit';
   };
   const seesInspectionOverdueAlert = isAdmin || isReporter || (isSaha && canViewMod('payments'));

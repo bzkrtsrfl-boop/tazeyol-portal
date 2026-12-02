@@ -148,3 +148,11 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+@keyframes tazeyol-spin {
+  to { transform: rotate(360deg); }
+}
+
+.tazeyol-spin {
+  animation: tazeyol-spin 0.9s linear infinite;
+}
