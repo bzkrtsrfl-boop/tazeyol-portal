@@ -70,6 +70,19 @@ function firstStem(str: string) {
   return brandStems(str)[0] || '';
 }
 
+/** Ad ve soyad, daha uzun unvanın içindeyse aynı kişi. "Yusuf Kaymaz" = "Yusuf Kaymaz Nakliye". */
+function fullNameInside(a: string, b: string) {
+  const ka = normalizeContractorKey(a);
+  const kb = normalizeContractorKey(b);
+  if (!ka || !kb || ka === kb) return false;
+  const shortIsA = ka.length < kb.length;
+  const short = shortIsA ? ka : kb;
+  const long = shortIsA ? kb : ka;
+  const shortName = shortIsA ? a : b;
+  if (contractorNameTokens(shortName).length < 2) return false;
+  return long.includes(short);
+}
+
 function uniqueBrandFamily(stem: string, universe: string[]) {
   if (!stem || stem.length < 4) return false;
   const family = (universe || []).filter(n => {
@@ -97,7 +110,11 @@ export function expectedPartyMatch(selected: string, other: string, universe: st
   if (!ka || !kb) return false;
   if (ka === kb) return true;
 
-  if (looksLikePerson(a) && looksLikePerson(b)) return personNamesSame(a, b);
+  if (looksLikePerson(a) && looksLikePerson(b)) {
+    if (personNamesSame(a, b)) return true;
+    if (fullNameInside(a, b)) return true;
+    return false;
+  }
 
   const short = ka.length <= kb.length ? ka : kb;
   const long = ka.length <= kb.length ? kb : ka;
@@ -109,7 +126,7 @@ export function expectedPartyMatch(selected: string, other: string, universe: st
   if (sa && sb && (sa === sb || (Math.min(sa.length, sb.length) >= 4 && (sa.startsWith(sb) || sb.startsWith(sa))))) {
     return uniqueBrandFamily(sa.length <= sb.length ? sa : sb, universe.length ? universe : [a, b]);
   }
-  return false;
+  return fullNameInside(a, b);
 }
 
 function namesOf(name: string | string[]) {
@@ -139,12 +156,16 @@ export function expectedHakedisForName(
   rentals: any[],
   trips: any[],
   plates: any[],
-  plateRentals: any[] = []
+  plateRentals: any[] = [],
+  fleetVehicles: any[] = []
 ): ExpectedHakedis {
   const whos = namesOf(name);
   const ym = String(yearMonth || '').slice(0, 7);
   if (!whos.length || !ym) return emptyExpected();
-  const universe = collectUniverse(rentals, trips, plates, plateRentals, whos);
+  const universe = collectUniverse(rentals, trips, plates, plateRentals, [
+    ...whos,
+    ...(fleetVehicles || []).map((v: any) => String(v?.contractor_name || ''))
+  ]);
 
   const ownedPlates = new Set<string>();
   (plateRentals || []).forEach((p: any) => {
@@ -169,20 +190,36 @@ export function expectedHakedisForName(
     groupPlates.set(gid, list);
   });
 
-  const plateToWho = new Map<string, string>();
-  (plates || []).forEach((p: any) => {
-    const key = rentalPlateKey(p.plate);
-    if (key) plateToWho.set(key, String(p.contractor_name || ''));
-  });
+  const namesByPlate = new Map<string, string[]>();
+  const addPlateName = (plate: any, name: any) => {
+    const key = rentalPlateKey(plate);
+    const who = String(name || '').trim();
+    if (!key || !who) return;
+    const list = namesByPlate.get(key) || [];
+    if (!list.includes(who)) list.push(who);
+    namesByPlate.set(key, list);
+  };
+  (plates || []).forEach((p: any) => addPlateName(p.plate, p.contractor_name));
+  (fleetVehicles || []).forEach((v: any) => addPlateName(v.plate, v.contractor_name));
 
-  let filo = 0;
+  const filoByPlate = new Map<string, number>();
   (trips || []).forEach((t: any) => {
     if (String(t.year_month || '').slice(0, 7) !== ym) return;
-    const c = String(t.contractor_name || plateToWho.get(rentalPlateKey(t.plate)) || '');
+    const amt = Number(t.total_amount) || 0;
+    if (amt < 0.009) return;
     const plateKey = rentalPlateKey(t.plate);
-    if (!anyPartyMatch(whos, c, universe) && !(plateKey && ownedPlates.has(plateKey))) return;
-    filo += Number(t.total_amount) || 0;
+    const rowName = String(t.contractor_name || '');
+    const plateNames = plateKey ? (namesByPlate.get(plateKey) || []) : [];
+    const byRow = !!rowName && anyPartyMatch(whos, rowName, universe);
+    const byPlate = plateNames.some(n => anyPartyMatch(whos, n, universe));
+    const byOwned = plateKey ? ownedPlates.has(plateKey) : false;
+    if (!byRow && !byPlate && !byOwned) return;
+    const plate = String(t.plate || plateKey || '').trim() || 'plaka yok';
+    filoByPlate.set(plate, (filoByPlate.get(plate) || 0) + amt);
   });
+  const filoRows = [...filoByPlate.entries()]
+    .map(([plate, amount]) => ({ plate, amount: roundMoney(amount) }))
+    .filter(p => p.amount > 0.009);
 
   const lines: ExpectedLine[] = [];
   let rental = 0;
@@ -209,8 +246,18 @@ export function expectedHakedisForName(
     if (RENTAL_WORK_GROUPS.some(g => g.id === gid)) return;
     pushGroup(gid, rentalGroupMeta(gid).label, rows);
   });
-  filo = roundMoney(filo);
-  if (filo > 0.009) lines.push({ key: 'filo', label: 'Filo', amount: filo });
+  const filo = roundMoney(filoRows.reduce((s, p) => s + p.amount, 0));
+  if (filo > 0.009) {
+    if (filoRows.length >= 2) {
+      lines.push({ key: 'filo', label: 'Filo (tek fatura)', amount: filo });
+      filoRows.forEach(p => {
+        lines.push({ key: `filo:${p.plate}`, label: `Filo · ${p.plate}`, amount: p.amount });
+      });
+    } else {
+      const only = filoRows[0];
+      lines.push({ key: 'filo', label: only?.plate ? `Filo · ${only.plate}` : 'Filo', amount: filo });
+    }
+  }
   rental = roundMoney(rental);
   const total = roundMoney(rental + filo);
   const buckets = rentalGroups + (filo > 0.009 ? 1 : 0);
@@ -218,6 +265,186 @@ export function expectedHakedisForName(
     lines.push({ key: 'toplam', label: 'Toplam (tek fatura)', amount: total });
   }
   return { rental, filo, total, lines };
+}
+
+export type InvoiceGapRow = {
+  name: string;
+  amount: number;
+  note: string;
+};
+
+export type InvoiceGapGroup = {
+  id: string;
+  label: string;
+  rows: InvoiceGapRow[];
+};
+
+type GapAtom = {
+  id: string;
+  label: string;
+  kind: 'plate' | 'group' | 'filo';
+  amount: number;
+  open: boolean;
+};
+
+function partyDisplayName(names: string[]) {
+  return [...names].sort((a, b) => b.length - a.length)[0] || names[0] || '';
+}
+
+/** Alkan Nakliyat kendi firmamız; alt yüklenici faturası beklenmez. */
+function isOwnCompanyName(name: string) {
+  const k = normalizeContractorKey(name);
+  return k.includes('alkan') && k.includes('nakliyat');
+}
+
+/** Seçili ay: mutabakatı olup faturası tutarla kapanmayanlar. Yakıt fatura beklemez. */
+export function missingInvoiceGaps(
+  yearMonth: string,
+  rentals: any[],
+  trips: any[],
+  plates: any[],
+  plateRentals: any[],
+  incomingRows: any[],
+  fleetVehicles: any[] = []
+): { groups: InvoiceGapGroup[]; expecting: boolean } {
+  const ym = String(yearMonth || '').slice(0, 7);
+  if (!ym) return { groups: [], expecting: false };
+  const universe = collectUniverse(rentals, trips, plates, plateRentals, (fleetVehicles || []).map((v: any) => String(v?.contractor_name || '')));
+  const plateToWho = new Map<string, string>();
+  const rememberPlate = (plate: any, name: any) => {
+    const key = rentalPlateKey(plate);
+    const who = String(name || '').trim();
+    if (key && who && !plateToWho.has(key)) plateToWho.set(key, who);
+  };
+  (fleetVehicles || []).forEach((v: any) => rememberPlate(v.plate, v.contractor_name));
+  (plates || []).forEach((p: any) => rememberPlate(p.plate, p.contractor_name));
+
+  const sourceNames: string[] = [];
+  (rentals || []).forEach((r: any) => {
+    if (String(r.year_month || '').slice(0, 7) !== ym) return;
+    if ((rentalSettlementTotals(r).payable || 0) < 0.009) return;
+    const n = String(r.contractor_name || '').trim();
+    if (n && !isOwnCompanyName(n)) sourceNames.push(n);
+  });
+  (trips || []).forEach((t: any) => {
+    if (String(t.year_month || '').slice(0, 7) !== ym) return;
+    if ((Number(t.total_amount) || 0) < 0.009) return;
+    const plateKey = rentalPlateKey(t.plate);
+    const plateName = plateKey ? String(plateToWho.get(plateKey) || '').trim() : '';
+    const n = plateName || String(t.contractor_name || '').trim();
+    if (n && !isOwnCompanyName(n)) sourceNames.push(n);
+  });
+
+  const parties: string[][] = [];
+  sourceNames.forEach(name => {
+    const hit = parties.find(p => p.some(x => expectedPartyMatch(x, name, universe)));
+    if (hit) {
+      if (!hit.some(x => normalizeContractorKey(x) === normalizeContractorKey(name))) hit.push(name);
+    } else parties.push([name]);
+  });
+
+  const invoices = (incomingRows || []).filter((r: any) => String(r.year_month || '').slice(0, 7) === ym);
+  const buckets = new Map<string, InvoiceGapRow[]>();
+
+  parties.forEach(names => {
+    const exp = expectedHakedisForName(names, ym, rentals, trips, plates, plateRentals, fleetVehicles);
+    const atoms: GapAtom[] = [];
+    const groupAmount = new Map<string, { label: string; amount: number }>();
+    (exp.lines || []).forEach(line => {
+      if (line.key === 'toplam') return;
+      if (line.key === 'filo') {
+        groupAmount.set('filo', { label: 'Filo', amount: line.amount });
+        return;
+      }
+      if (line.key.startsWith('filo:')) {
+        atoms.push({ id: 'filo', label: 'Filo', kind: 'plate', amount: line.amount, open: true });
+        return;
+      }
+      if (line.key.includes(':')) {
+        const gid = line.key.split(':')[0];
+        const label = line.label.split('·')[0].trim() || rentalGroupMeta(gid).label;
+        atoms.push({ id: gid, label, kind: 'plate', amount: line.amount, open: true });
+        return;
+      }
+      groupAmount.set(line.key, { label: line.label, amount: line.amount });
+    });
+    groupAmount.forEach((g, gid) => {
+      if (atoms.some(a => a.id === gid && a.kind === 'plate')) return;
+      atoms.push({ id: gid, label: g.label, kind: 'group', amount: g.amount, open: true });
+    });
+    if (!atoms.length) return;
+
+    const mine = invoices
+      .filter((r: any) => anyPartyMatch(names, String(r.contractor_name || ''), universe))
+      .map((r: any) => ({ gross: Number(r.gross_amount) || 0, used: false }))
+      .filter(r => r.gross > 0.009)
+      .sort((a, b) => b.gross - a.gross);
+
+    const arrived = new Map<string, number>();
+    const mark = (id: string) => arrived.set(id, (arrived.get(id) || 0) + 1);
+    mine.forEach(inv => {
+      const open = atoms.filter(a => a.open);
+      if (!open.length) return;
+      const allSum = roundMoney(open.reduce((s, a) => s + a.amount, 0));
+      const ids = [...new Set(open.map(a => a.id))];
+      if (ids.length >= 2 && amountsCloseExpected(inv.gross, allSum)) {
+        open.forEach(a => { a.open = false; });
+        ids.forEach(mark);
+        inv.used = true;
+        return;
+      }
+      for (const gid of ids) {
+        const inG = open.filter(a => a.id === gid);
+        const sum = roundMoney(inG.reduce((s, a) => s + a.amount, 0));
+        if (inG.length && amountsCloseExpected(inv.gross, sum)) {
+          inG.forEach(a => { a.open = false; });
+          mark(gid);
+          inv.used = true;
+          return;
+        }
+      }
+      const one = open.find(a => amountsCloseExpected(inv.gross, a.amount));
+      if (one) {
+        one.open = false;
+        mark(one.id);
+        inv.used = true;
+      }
+    });
+
+    const unmatched = mine.filter(i => !i.used).length;
+    const name = partyDisplayName(names);
+    const byId = new Map<string, GapAtom[]>();
+    atoms.filter(a => a.open).forEach(a => {
+      const list = byId.get(a.id) || [];
+      list.push(a);
+      byId.set(a.id, list);
+    });
+    byId.forEach((openAtoms, gid) => {
+      const amount = roundMoney(openAtoms.reduce((s, a) => s + a.amount, 0));
+      if (amount < 0.009) return;
+      const got = arrived.get(gid) || 0;
+      const openPlates = openAtoms.filter(a => a.kind === 'plate').length;
+      let note = 'fatura yok';
+      if (got > 0 && openPlates > 0) note = `${got} fatura geldi, ${openPlates} araç açık`;
+      else if (got > 0) note = `${got} fatura geldi, kalan açık`;
+      else if (unmatched > 0) note = `${unmatched} fatura geldi, tutar denk değil`;
+      const list = buckets.get(gid) || [];
+      list.push({ name, amount, note });
+      buckets.set(gid, list);
+    });
+  });
+
+  const order = [...RENTAL_WORK_GROUPS.map(g => g.id), 'filo', ...buckets.keys()];
+  const seen = new Set<string>();
+  const groups: InvoiceGapGroup[] = [];
+  order.forEach(id => {
+    if (seen.has(id) || !buckets.has(id)) return;
+    seen.add(id);
+    const rows = (buckets.get(id) || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+    const label = id === 'filo' ? 'Filo' : rentalGroupMeta(id).label;
+    groups.push({ id, label, rows });
+  });
+  return { groups, expecting: parties.length > 0 };
 }
 
 export function matchExpectedLines(gross: number, exp: ExpectedHakedis): ExpectedLine[] {

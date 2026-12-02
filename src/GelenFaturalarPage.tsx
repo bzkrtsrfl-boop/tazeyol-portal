@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Camera, Plus, Trash2, X } from 'lucide-react';
+import { Camera, ChevronDown, Plus, Trash2, X } from 'lucide-react';
 import { supabase } from './supabase';
 import PortalInput from './PortalInput';
 import { contractorKeysLooselyMatch, contractorRecordsMatch, extractContractorName } from './contractorIdentity';
@@ -7,6 +7,7 @@ import {
   expectedHakedisForName,
   grossFromNet,
   matchExpectedLines,
+  missingInvoiceGaps,
   netFromGross,
   normalizeInvoiceKey,
   rememberedSendKind
@@ -37,6 +38,35 @@ function ymLabel(ym: string) {
   return `${months[m - 1]} ${y}`;
 }
 
+function monthLastDay(ym: string) {
+  const [y, m] = String(ym || '').split('-').map(Number);
+  if (!y || !m) return '';
+  const last = new Date(y, m, 0).getDate();
+  const pad = (n: number) => (n < 10 ? '0' + n : String(n));
+  return `${y}-${pad(m)}-${pad(last)}`;
+}
+
+/** Fatura tarihi, üstte seçilen mutabakat ayının içinde olmalı. Kasım için en geç 30 Kasım. */
+function invoiceMonthFit(issueDate: string, ym: string): 'ok' | 'late' | 'early' | 'missing' {
+  const d = String(issueDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !/^\d{4}-\d{2}$/.test(ym)) return 'missing';
+  const invYm = d.slice(0, 7);
+  if (invYm === ym) return 'ok';
+  return invYm > ym ? 'late' : 'early';
+}
+
+function invoiceDateFitText(fit: ReturnType<typeof invoiceMonthFit>, issueDate: string, ym: string) {
+  const end = monthLastDay(ym);
+  const endTr = end ? `${end.slice(8, 10)}.${end.slice(5, 7)}.${end.slice(0, 4)}` : '';
+  const got = /^\d{4}-\d{2}-\d{2}$/.test(String(issueDate || '').slice(0, 10))
+    ? `${issueDate.slice(8, 10)}.${issueDate.slice(5, 7)}.${issueDate.slice(0, 4)}`
+    : '';
+  if (fit === 'ok') return `Tarih ${ymLabel(ym)} mutabakatına uygun.`;
+  if (fit === 'late') return `Fatura tarihi ${got}. ${ymLabel(ym)} mutabakatı en geç ${endTr} olabilir. Listeye alınmaz.`;
+  if (fit === 'early') return `Fatura tarihi ${got}, ${ymLabel(ym)} mutabakat ayında değil. Listeye alınmaz.`;
+  return `Fatura tarihi okunamadı. ${ymLabel(ym)} içinde bir tarih olmadan listeye alınmaz.`;
+}
+
 function lastDate(): string {
   try {
     const s = sessionStorage.getItem(LAST_DATE_KEY);
@@ -63,6 +93,7 @@ type Props = {
   trips: any[];
   plates: any[];
   plateRentals?: any[];
+  fleetVehicles?: any[];
   canEdit: boolean;
   cleanNumber: (v: any) => number;
   onReload: () => Promise<void> | void;
@@ -76,6 +107,7 @@ export default function GelenFaturalarPage({
   trips,
   plates,
   plateRentals = [],
+  fleetVehicles = [],
   canEdit,
   cleanNumber,
   onReload
@@ -87,13 +119,14 @@ export default function GelenFaturalarPage({
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<ColumnSort>({ field: 'name', dir: 'asc' });
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [openGap, setOpenGap] = useState<string | null>(null);
   const [newCardOpen, setNewCardOpen] = useState(false);
   const [form, setForm] = useState({
     contractorId: '',
     contractorName: '',
     taxNo: '',
     invoiceNo: '',
-    issueDate: lastDate(),
+    issueDate: '',
     netAmount: '',
     sendKind: 'E-ARŞİV',
     cardIban: '',
@@ -129,9 +162,24 @@ export default function GelenFaturalarPage({
   }, [displayName, selectedCard]);
 
   const expected = useMemo(
-    () => expectedHakedisForName(expectedNames, ym, rentals, trips, plates, plateRentals),
-    [expectedNames, ym, rentals, trips, plates, plateRentals]
+    () => expectedHakedisForName(expectedNames, ym, rentals, trips, plates, plateRentals, fleetVehicles),
+    [expectedNames, ym, rentals, trips, plates, plateRentals, fleetVehicles]
   );
+
+  const filoOtherMonths = useMemo(() => {
+    if (!expectedNames.length) return [];
+    if (expected.lines.some(l => l.key === 'filo' || l.key.startsWith('filo:'))) return [];
+    const months = [...new Set((trips || []).map((t: any) => String(t.year_month || '').slice(0, 7)))]
+      .filter(m => /^\d{4}-\d{2}$/.test(m) && m !== ym)
+      .sort((a, b) => b.localeCompare(a));
+    const out: { ym: string; amount: number }[] = [];
+    months.forEach(m => {
+      const exp = expectedHakedisForName(expectedNames, m, [], trips, plates, plateRentals, fleetVehicles);
+      const sum = exp.lines.find(l => l.key === 'filo')?.amount || 0;
+      if (sum > 0.009) out.push({ ym: m, amount: sum });
+    });
+    return out.slice(0, 2);
+  }, [expected.lines, expectedNames, ym, trips, plates, plateRentals, fleetVehicles]);
 
   const sendMemory = useMemo(
     () => rememberedSendKind(displayName, form.contractorId, selectedCard, rows, invoices),
@@ -153,6 +201,7 @@ export default function GelenFaturalarPage({
   const gross = grossFromNet(net);
   const expectedHits = matchExpectedLines(gross, expected);
   const expectedOk = expectedHits.length > 0;
+  const dateFit = invoiceMonthFit(form.issueDate, ym);
 
   const similarCards = useMemo(() => {
     const n = form.contractorName.trim();
@@ -168,38 +217,50 @@ export default function GelenFaturalarPage({
       try {
         const draft = await scanIncomingFile(file);
         const card = matchScanCard(cards, draft);
+        const selected = cards.find((c: any) => String(c.id) === form.contractorId) || null;
+        const keep = selected || card;
         const mem = rememberedSendKind(
-          card ? String(card.name || card.company_name || '') : draft.contractorName,
-          card ? String(card.id) : '',
-          card,
+          keep ? nameOf(keep) : draft.contractorName,
+          keep ? String(keep.id) : '',
+          keep,
           rows,
           invoices
         );
+        const cardTax = String(keep?.tax_no || '').replace(/\D/g, '');
+        const scannedTax = String(draft.taxNo || '').replace(/\D/g, '');
+        const taxKept = !!(keep && cardTax && scannedTax && scannedTax !== cardTax);
         setForm(f => ({
           ...f,
-          contractorId: card ? String(card.id) : '',
-          contractorName: card ? String(card.name || card.company_name || '') : (draft.contractorName || f.contractorName),
-          taxNo: card ? String(card.tax_no || draft.taxNo || '') : (draft.taxNo || f.taxNo),
+          contractorId: keep ? String(keep.id) : '',
+          contractorName: keep ? nameOf(keep) : (draft.contractorName || f.contractorName),
+          taxNo: cardTax || scannedTax || f.taxNo,
           invoiceNo: draft.invoiceNo || f.invoiceNo,
-          issueDate: draft.issueDate || f.issueDate,
+          issueDate: draft.issueDate || '',
           netAmount: draft.netAmount || f.netAmount,
           sendKind: mem.locked ? 'E-FATURA' : (draft.sendKind || mem.kind)
         }));
-        if (card) setNewCardOpen(false);
+        if (keep) setNewCardOpen(false);
         else if (draft.contractorName) setNewCardOpen(true);
-        const who = card
-          ? [card.name, card.company_name].map((s: any) => String(s || '').trim()).filter(Boolean)
+        const who = keep
+          ? [keep.name, keep.company_name].map((s: any) => String(s || '').trim()).filter(Boolean)
           : (draft.contractorName || '');
-        const exp = expectedHakedisForName(who, ym, rentals, trips, plates, plateRentals);
+        const exp = expectedHakedisForName(who, ym, rentals, trips, plates, plateRentals, fleetVehicles);
         const scannedGross = grossFromNet(cleanNumber(draft.netAmount));
         const hits = matchExpectedLines(scannedGross, exp);
         let matchNote = '';
         if (who && scannedGross > 0.009 && exp.lines.length) {
           matchNote = hits.length
-            ? ` Denk: ${hits.map(h => `${h.label} ${formatMoneyTR(h.amount)}`).join(', ')}.`
+            ? ` Tutar denk: ${hits.map(h => `${h.label} ${formatMoneyTR(h.amount)}`).join(', ')}.`
             : ` Uyarı: ödenecek ${formatMoneyTR(scannedGross)} beklenenlerin hiçbirine denk değil (${exp.lines.map(l => `${l.label} ${formatMoneyTR(l.amount)}`).join(', ')}).`;
         }
-        setScanNote(draft.note + (card ? ` Kart: ${card.name || card.company_name}.` : ' Kart eşleşmedi; listeden seçin veya yeni kart açın.') + matchNote);
+        const dateFit = invoiceMonthFit(draft.issueDate, ym);
+        const dateNote = ' ' + invoiceDateFitText(dateFit, draft.issueDate, ym);
+        const approved = dateFit === 'ok' && (!exp.lines.length || hits.length > 0);
+        const approveNote = approved ? ' Onay: listeye alınabilir.' : '';
+        const taxNote = taxKept
+          ? ' Dosyada başka vergi no okundu (alıcı veya TCKN). Seçili kartın numarası durdu.'
+          : '';
+        setScanNote(draft.note + (keep ? ` Kart: ${nameOf(keep)}.` : ' Kart eşleşmedi; listeden seçin veya yeni kart açın.') + taxNote + matchNote + dateNote + approveNote);
       } catch (err: any) {
         setScanNote('Okuma hatası: ' + (err?.message || 'dosyayı tekrar deneyin'));
       } finally {
@@ -307,6 +368,11 @@ export default function GelenFaturalarPage({
     }
     if (net <= 0) {
       alert('KDV’siz tutar yazın.');
+      return;
+    }
+    const dateFit = invoiceMonthFit(form.issueDate, ym);
+    if (dateFit !== 'ok') {
+      alert(invoiceDateFitText(dateFit, form.issueDate, ym));
       return;
     }
     const dup = duplicateInvoice(invNo);
@@ -470,6 +536,11 @@ export default function GelenFaturalarPage({
   };
 
   const pendingSum = pending.reduce((s: number, r: any) => s + Number(r.gross_amount || 0), 0);
+  const invoiceGapReport = useMemo(
+    () => missingInvoiceGaps(ym, rentals, trips, plates, plateRentals, rows, fleetVehicles),
+    [ym, rentals, trips, plates, plateRentals, rows, fleetVehicles]
+  );
+  const invoiceGaps = invoiceGapReport.groups;
 
   const pendingView = useMemo(() => {
     const t = q.trim().toLocaleLowerCase('tr-TR');
@@ -623,6 +694,9 @@ export default function GelenFaturalarPage({
               {expected.lines.length ? (
                 <div className="space-y-1">
                   <div className="font-bold">Beklenen {ymLabel(ym)} — ayrı fatura veya hepsi tek faturada. Satıra basınca tutar yazılır.</div>
+                  {expected.lines.some(l => l.key === 'filo' || l.key.startsWith('filo:')) ? (
+                    <div>Filoda bu ay girilen toplam. Yakıt ayrıdır. Faturanın ödenecek tutarı bu rakama bakılır.</div>
+                  ) : null}
                   {expected.lines.map(l => {
                     const hit = expectedHits.some(h => h.key === l.key);
                     return (
@@ -649,7 +723,15 @@ export default function GelenFaturalarPage({
                   ) : null}
                 </div>
               ) : (
-                <>Bu ay onaylı kiralık / filo mutabakatı bulunamadı. Tutarı faturadan yazın.</>
+                <>
+                  Bu ay bu kişi için kiralık mutabakatı veya filo toplamı yok. Tutarı faturadan yazın.
+                  {filoOtherMonths.length > 0 && (
+                    <span className="block mt-1 text-amber-800">
+                      Filo toplamı başka ayda: {filoOtherMonths.map(m => `${ymLabel(m.ym)} ${formatMoneyTR(m.amount)}`).join(' · ')}.
+                      Kontrol, üstte seçili aya bakar.
+                    </span>
+                  )}
+                </>
               )}
             </div>
           ) : null}
@@ -670,8 +752,13 @@ export default function GelenFaturalarPage({
                 type="date"
                 value={form.issueDate}
                 onChange={e => setForm(f => ({ ...f, issueDate: e.target.value }))}
-                className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white"
+                className={`mt-1 w-full px-2 py-1.5 border rounded-lg bg-white ${dateFit === 'ok' ? 'border-emerald-400' : 'border-rose-400'}`}
               />
+              {(form.issueDate || form.invoiceNo.trim() || net > 0) && (
+                <span className={`mt-1 block text-[10px] font-normal ${dateFit === 'ok' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {invoiceDateFitText(dateFit, form.issueDate, ym)}
+                </span>
+              )}
             </label>
             <label className="font-semibold">
               KDV’siz tutar
@@ -737,7 +824,7 @@ export default function GelenFaturalarPage({
             <div className="flex-1" />
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || ((form.issueDate || form.invoiceNo.trim() || net > 0) && dateFit !== 'ok')}
               onClick={saveRow}
               className="px-4 py-2 rounded-xl bg-[#009fe3] hover:bg-[#0087c2] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
             >
@@ -765,6 +852,46 @@ export default function GelenFaturalarPage({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        {([
+          { id: 'filo', label: 'Filo' },
+          { id: 'magazalar', label: 'Mağazalar' },
+          { id: 'dogu_marmara_yemek', label: 'Doğu' },
+          { id: 'bati_marmara_yemek', label: 'Batı' }
+        ] as const).map(box => {
+          const rowsOf = invoiceGaps.find(g => g.id === box.id)?.rows || [];
+          const open = openGap === box.id;
+          return (
+            <button
+              key={box.id}
+              type="button"
+              onClick={() => setOpenGap(open ? null : box.id)}
+              className={`text-left rounded-xl border px-3 py-2 ${open ? 'border-amber-400 bg-amber-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">{box.label}</span>
+                <ChevronDown className={`w-4 h-4 text-slate-400 transition ${open ? 'rotate-180' : ''}`} />
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">Eksik fatura</div>
+              <div className={`text-lg font-black tabular-nums ${rowsOf.length ? 'text-amber-700' : 'text-emerald-700'}`}>{rowsOf.length}</div>
+            </button>
+          );
+        })}
+      </div>
+      {openGap && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 space-y-1">
+          {(invoiceGaps.find(g => g.id === openGap)?.rows || []).length === 0 ? (
+            <p className="text-xs text-emerald-800">Bu grupta eksik fatura yok.</p>
+          ) : (invoiceGaps.find(g => g.id === openGap)?.rows || []).map(r => (
+            <div key={`${openGap}-${r.name}`} className="flex flex-wrap items-baseline gap-x-2 text-xs text-slate-800">
+              <span className="font-semibold">{r.name}</span>
+              <span className="tabular-nums text-slate-600">{formatMoneyTR(r.amount)}</span>
+              <span className="text-amber-900">{r.note}</span>
+            </div>
+          ))}
         </div>
       )}
 

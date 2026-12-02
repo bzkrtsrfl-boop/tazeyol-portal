@@ -72,6 +72,36 @@ function firstMatch(text: string, re: RegExp) {
   return m ? String(m[1] || m[0]).trim() : '';
 }
 
+const TAX_LABEL = /vkn|tckn|vergi\s*kimlik|t\.?\s*c\.?\s*kimlik(?:\s*(?:no|numaras[ıi]))?/i;
+
+function labeledTaxNos(text: string) {
+  const re = new RegExp('(?:' + TAX_LABEL.source + ')[^\\d]{0,30}(\\d{10,11})', 'gi');
+  return [...text.matchAll(re)].map(m => m[1]);
+}
+
+function nearBuyer(text: string, num: string) {
+  const i = text.indexOf(num);
+  if (i < 0) return false;
+  return BUYER_HINT.test(text.slice(Math.max(0, i - 90), i + num.length + 40));
+}
+
+/** Şahısta numara TCKN (11 hane) olabilir. Alıcı (Alkan) önce yazılır; onu alma. */
+function sellerTaxNo(raw: string, invoiceNo: string) {
+  const compact = raw.replace(/\n/g, ' ');
+  const sellerAt = raw.search(/(?:sat[ıi]c[ıi]|d[üu]zenleyen|g[öo]nderen)/i);
+  const buyerAt = raw.search(/(?:al[ıi]c[ıi]|say[ıi]n)/i);
+  let seller = '';
+  if (sellerAt >= 0) {
+    const end = buyerAt > sellerAt ? buyerAt : Math.min(raw.length, sellerAt + 600);
+    seller = raw.slice(sellerAt, end);
+  }
+  const own = (n: string) => n && !invoiceNo.includes(n) && !nearBuyer(compact, n);
+  const fromSeller = labeledTaxNos(seller).find(own);
+  if (fromSeller) return fromSeller;
+  const fromPage = labeledTaxNos(compact).find(own);
+  return fromPage || '';
+}
+
 export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanDraft {
   const raw = flatten(text);
   const compact = raw.replace(/\n/g, ' ');
@@ -89,14 +119,7 @@ export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanD
     if (any) issueDate = toIsoDate(any[1]);
   }
 
-  const taxHits = [...compact.matchAll(/\b(\d{10,11})\b/g)].map(m => m[1]);
-  let taxNo = '';
-  const labeledTax = compact.match(/(?:vkn|tckn|vergi\s*kimlik|t\.?\s*c\.?\s*kimlik)[^\d]{0,24}(\d{10,11})/i);
-  if (labeledTax) taxNo = labeledTax[1];
-  if (!taxNo) {
-    taxNo = taxHits.find(t => t.length === 10 || t.length === 11) || '';
-  }
-  if (invoiceNo.includes(taxNo)) taxNo = taxHits.find(t => !invoiceNo.includes(t)) || taxNo;
+  const taxNo = sellerTaxNo(raw, invoiceNo);
 
   let contractorName = '';
   const satici = raw.match(/(?:sat[ıi]c[ıi]|d[üu]zenleyen|g[öo]nderen)\s*[:\n]?\s*([A-ZÇĞİÖŞÜa-zçğıöşü0-9 .,'’\-/]{5,80})/i);

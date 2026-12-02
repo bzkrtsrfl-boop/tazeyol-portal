@@ -485,34 +485,34 @@ function rentalFisMarkup(row: any) {
   ];
   const zebra = lines.map(([k, v], i) => `
     <tr style="background:${i % 2 === 0 ? '#ffffff' : '#f1f5f9'}">
-      <td style="padding:5px 10px;color:#64748b;font-size:11px;border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
-      <td style="padding:5px 10px;text-align:right;font-weight:700;font-size:11px;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
+      <td style="padding:8px 12px;color:#64748b;font-size:13px;border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
+      <td style="padding:8px 12px;text-align:right;font-weight:700;font-size:13px;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
     </tr>`).join('');
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const tazeyolSrc = `${origin}${co.tazeyolLogo}`;
   const alkanSrc = `${origin}${co.alkanLogo}`;
   return `
-  <div style="width:794px;padding:14px 28px 12px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:2px solid #009fe3;padding-bottom:10px">
-      <img src="${tazeyolSrc}" alt="Tazeyol" style="height:40px;max-width:220px;object-fit:contain" />
-      <img src="${alkanSrc}" alt="Alkan Nakliyat" style="height:40px;max-width:220px;object-fit:contain" />
+  <div style="width:794px;padding:36px 40px 40px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:2px solid #009fe3;padding-bottom:14px">
+      <img src="${tazeyolSrc}" alt="Tazeyol" style="height:52px;max-width:240px;object-fit:contain" />
+      <img src="${alkanSrc}" alt="Alkan Nakliyat" style="height:52px;max-width:240px;object-fit:contain" />
     </div>
-    <div style="margin-top:6px;font-size:9px;color:#475569">${escHtml(co.tagline)}</div>
-    <div style="text-align:center;margin:12px 0 10px">
-      <div style="font-size:10px;font-weight:900;letter-spacing:2px;color:#009fe3">ARAÇ MUTABAKAT RAPORU</div>
-      <div style="font-size:16px;font-weight:800;margin-top:4px">${escHtml(row?.year_month || '')} · ${escHtml(row?.plate || '')}</div>
+    <div style="margin-top:8px;font-size:12px;color:#475569">${escHtml(co.tagline)}</div>
+    <div style="text-align:center;margin:22px 0 16px">
+      <div style="font-size:12px;font-weight:900;letter-spacing:2px;color:#009fe3">ARAÇ MUTABAKAT RAPORU</div>
+      <div style="font-size:20px;font-weight:800;margin-top:6px">${escHtml(row?.year_month || '')} · ${escHtml(row?.plate || '')}</div>
     </div>
     <table style="width:100%;border-collapse:collapse">${zebra}</table>
-    <div style="margin-top:10px;background:#0f2744;color:#ffffff;padding:12px 14px">
-      <div style="font-size:9px;letter-spacing:2px;opacity:.75">ÖDENECEK MUTABAKAT</div>
-      <div style="font-size:22px;font-weight:900;margin-top:2px">${escHtml(moneyHtml(t.payable))}</div>
-      <div style="font-size:11px;margin-top:4px;opacity:.9">1. ödeme ${escHtml(moneyHtml(t.term1))} &nbsp;·&nbsp; 2. ödeme ${escHtml(moneyHtml(t.term2))}</div>
+    <div style="margin-top:16px;background:#0f2744;color:#ffffff;padding:16px 18px">
+      <div style="font-size:12px;letter-spacing:2px;opacity:.75">ÖDENECEK MUTABAKAT</div>
+      <div style="font-size:28px;font-weight:900;margin-top:4px">${escHtml(moneyHtml(t.payable))}</div>
+      <div style="font-size:14px;margin-top:8px;opacity:.9">1. ödeme ${escHtml(moneyHtml(t.term1))} &nbsp;·&nbsp; 2. ödeme ${escHtml(moneyHtml(t.term2))}</div>
     </div>
-    <div style="margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:9px;color:#64748b;line-height:1.45">
-      <div style="font-weight:800;color:#0f2744;font-size:10px">${escHtml(co.legalName)}</div>
-      ${escHtml(co.address)}<br/>
-      ${escHtml(co.district)} · ${escHtml(co.phone)}<br/>
-      Bu fiş bilgi içindir; fatura ve cari bu fişten yazılmaz.
+    <div style="margin-top:28px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:13px;color:#334155;line-height:1.7">
+      <div style="font-weight:800;color:#0f2744;font-size:14px;margin-bottom:6px">${escHtml(co.legalName)}</div>
+      <div>${escHtml(co.address)}</div>
+      <div>${escHtml(co.district)} · ${escHtml(co.phone)}</div>
+      <div style="margin-top:8px;color:#64748b">Bu fiş bilgi içindir; fatura ve cari bu fişten yazılmaz.</div>
     </div>
   </div>`;
 }
@@ -537,16 +537,16 @@ async function htmlNodeToPdfBlob(
   let imgH = (canvas.height * pageW) / canvas.width;
   const img = canvas.toDataURL('image/png');
   if (fitOnePage) {
-    const margin = 5;
+    const margin = 8;
     const maxW = pageW - margin * 2;
     const maxH = pageH - margin * 2;
     imgW = maxW;
     imgH = (canvas.height * maxW) / canvas.width;
     if (imgH > maxH) {
-      imgW = (maxW * maxH) / imgH;
+      imgW = maxW * (maxH / imgH);
       imgH = maxH;
     }
-    doc.addImage(img, 'PNG', margin + (maxW - imgW) / 2, margin + (maxH - imgH) / 2, imgW, imgH, undefined, 'FAST');
+    doc.addImage(img, 'PNG', margin + (maxW - imgW) / 2, margin, imgW, imgH, undefined, 'NONE');
     return doc.output('blob');
   }
   let y = 0;
@@ -3228,18 +3228,11 @@ export default function App() {
     pendingDebts.sort((a, b) => (a.diffDays - b.diffDays) || (a.due || '').localeCompare(b.due || ''));
 
    dbCreditCards.forEach(cc => {
-      const stmtAmt = cleanNumber(cc.statement_amount);
-      const minDue = cleanNumber(cc.min_payment_amount);
-      // Asgari zaten ödendiyse (kısmi ≥ asgari) bekleyen asgariye koyma; kalan ekstre kartta durur
-      if (stmtAmt > 0 && minDue > 0.009) {
-        let diff = 0;
-        if (cc.due_date) {
-          diff = Math.ceil((new Date(sanitizeDate(cc.due_date)).getTime() - new Date(today).getTime()) / (1000 * 60 * 60 * 24));
-        }
-        if (diff <= 15) {
-          creditCardsAlerts.push({ ...cc, diffDays: diff, cleanStmtAmt: minDue });
-        }
-      }
+      creditCardsAlerts.push({
+        ...cc,
+        cleanStmtAmt: cleanNumber(cc.statement_amount),
+        cleanMinAmt: cleanNumber(cc.min_payment_amount)
+      });
     });
 
     dbVehicles.forEach(v => {
@@ -8078,17 +8071,25 @@ export default function App() {
                   className="h-[6.75rem] bg-white p-4 rounded-2xl border border-purple-200 shadow-xs text-left hover:bg-purple-50/50 transition">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-bold text-purple-900 flex items-center gap-1.5">
-                      <CreditCard className="w-4 h-4 text-purple-600" /> Yaklaşan Kredi Kartı Ödemesi
+                      <CreditCard className="w-4 h-4 text-purple-600" /> Kredi kartları
                     </span>
                     <span className="bg-purple-100 text-purple-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
                       {alertAnalysis.creditCardsAlerts.length} Kart
                     </span>
                   </div>
-                  <div className="mt-2 flex justify-between items-baseline">
-                    <span className="text-[11px] text-slate-500">Kartlara git</span>
-                    <span className="text-base font-bold text-purple-700 tabular-nums">
-                      {alertAnalysis.creditCardsAlerts.reduce((s, i) => s + cleanNumber(i.cleanStmtAmt || i.statement_amount || 0), 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
-                    </span>
+                  <div className="mt-1.5 space-y-0.5">
+                    <div className="flex justify-between items-baseline">
+                      <span className="text-[11px] text-slate-500">Ekstre borcu</span>
+                      <span className="text-sm font-bold text-purple-700 tabular-nums">
+                        {alertAnalysis.creditCardsAlerts.reduce((s, i) => s + cleanNumber(i.cleanStmtAmt), 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-baseline">
+                      <span className="text-[11px] text-slate-500">Asgari ödeme</span>
+                      <span className="text-sm font-bold text-amber-600 tabular-nums">
+                        {alertAnalysis.creditCardsAlerts.reduce((s, i) => s + cleanNumber(i.cleanMinAmt), 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                      </span>
+                    </div>
                   </div>
                 </button>
             </div>
@@ -8911,6 +8912,7 @@ export default function App() {
             trips={dbTripSettlements}
             plates={dbTripPlates}
             plateRentals={dbPlateRentals}
+            fleetVehicles={dbAracVehicles}
             canEdit={canEditMod('incoming_invoices')}
             cleanNumber={cleanNumber}
             onReload={loadPortalData}
