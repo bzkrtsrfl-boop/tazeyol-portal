@@ -28,6 +28,96 @@ export const PORTAL_MODULES = [
 
 export type PortalModuleId = (typeof PORTAL_MODULES)[number]['id'];
 
+/** Soldaki menüyle aynı ana / alt başlıklar. follows: kendi anahtarı yok, bağlı menünün yetkisini kullanır. */
+export const PORTAL_MENU_GROUPS: {
+  id: string;
+  label: string;
+  items: { id: string; label: string; follows?: string }[];
+}[] = [
+  {
+    id: 'money',
+    label: 'Para',
+    items: [
+      { id: 'sales_customers', label: 'Satış faturaları' },
+      { id: 'collections', label: 'Müşteri tahsilatları' },
+      { id: 'customers', label: 'Müşteri kartları' },
+      { id: 'credit_cards', label: 'Kredi kartları' },
+      { id: 'general_expenses', label: 'Genel giderler' }
+    ]
+  },
+  {
+    id: 'sub',
+    label: 'Alt yüklenici',
+    items: [
+      { id: 'incoming_invoices', label: 'Gelen faturalar', follows: 'subcontractors' },
+      { id: 'subcontractors', label: 'Hakediş faturaları' },
+      { id: 'payments', label: 'Banka ödeme talimatı' },
+      { id: 'sub_accounts', label: 'Cari kartları' },
+      { id: 'sub_ibans', label: 'Alt yüklenici tanımları' },
+      { id: 'rental_settlements', label: 'Kiralık araçlar' },
+      { id: 'trip_settlements', label: 'Filo (sefer)' }
+    ]
+  },
+  {
+    id: 'fleet',
+    label: 'Araç',
+    items: [
+      { id: 'arac_filosu', label: 'Araç filosu (künye)' },
+      { id: 'fleet', label: 'İç filo (öz mal)' },
+      { id: 'plate_rentals', label: 'Belge plaka kiraları' }
+    ]
+  },
+  {
+    id: 'reports',
+    label: 'Raporlar',
+    items: [
+      { id: 'monthly_view', label: 'Aylık görünüm' },
+      { id: 'income_report', label: 'Gelir gider raporu' },
+      { id: 'profitability', label: 'Öz mal karlılık' },
+      { id: 'dis_alim', label: 'Dış alım mutabakatı' },
+      { id: 'hal_saha_report', label: 'Hal saha takibi', follows: 'hal_saha' }
+    ]
+  },
+  {
+    id: 'hal',
+    label: 'Hal saha',
+    items: [
+      { id: 'hal_saha', label: 'Sefer ve tahsilat' }
+    ]
+  },
+  {
+    id: 'people',
+    label: 'İnsan ve yetki',
+    items: [
+      { id: 'employees', label: 'Personel ve bordro' }
+    ]
+  }
+];
+
+export function portalAccessLevelWord(level: AccessLevel | '' | undefined) {
+  if (level === 'edit') return 'görüp işler';
+  if (level === 'view') return 'görür';
+  return 'kapalı';
+}
+
+/** Kapalı satırda kısa özet. Yönetici ve rapor rolü menü menü seçilmez. */
+export function portalAccessBrief(role: UserRole | null, stored: Record<string, AccessLevel>) {
+  if (role === 'admin') return 'Tüm menüler · görüp işler';
+  if (role === 'reporter') return 'Tüm menüler · görür';
+  const shown = displayAccess('saha', stored);
+  const names: string[] = [];
+  PORTAL_MENU_GROUPS.forEach(g => {
+    g.items.forEach(it => {
+      if (it.follows) return;
+      const lv = shown[it.id];
+      if (lv === 'view' || lv === 'edit') names.push(it.label);
+    });
+  });
+  if (!names.length) return 'Açık menü yok';
+  if (names.length <= 3) return names.join(' · ');
+  return `${names.slice(0, 3).join(' · ')} +${names.length - 3}`;
+}
+
 export const FINANCE_DATA_MODULES: PortalModuleId[] = [
   'sales_customers', 'dis_alim', 'collections', 'customers', 'general_expenses',
   'employees', 'payments', 'credit_cards', 'subcontractors', 'sub_accounts',

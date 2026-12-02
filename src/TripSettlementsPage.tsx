@@ -50,8 +50,11 @@ export default function TripSettlementsPage({
   const topCards = (role === 'admin' || role === 'reporter')
     ? topDepots
     : topDepots.filter(d => visible.some(v => v.id === d.id));
-  const todayYm = new Date().toISOString().slice(0, 7);
-  const [ym, setYm] = useState(todayYm);
+  const [ym, setYm] = useState(() => {
+    const d = new Date();
+    const pad = (n: number) => (n < 10 ? '0' + n : String(n));
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  });
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'list' | 'tanim'>('list');
   const [drafts, setDrafts] = useState<Record<string, { fuel: string; total: string }>>({});

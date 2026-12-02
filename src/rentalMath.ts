@@ -39,12 +39,9 @@ export function rentalAdminCanEditMonth(yearMonth: string, now = new Date()) {
   return current <= rentalAdminGraceUntilMonth(ym);
 }
 
-/** Kadro eşleşmesi: ay M, sonraki ayın 1’ine kadar (Kasım → 1 Aralık’tan önce). Geçmiş ay dondurulur. */
+/** Kadro eşleşmesi, yönetici düzeltmesi açıkken sürer (Kasım listesi Aralık boyunca). Sonraki ay da bitince geçmiş ay dondurulur. */
 export function rentalRosterSyncOpen(yearMonth: string, now = new Date()) {
-  const ym = String(yearMonth || '').slice(0, 7);
-  if (!/^\d{4}-\d{2}$/.test(ym)) return false;
-  const current = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
-  return current <= ym;
+  return rentalAdminCanEditMonth(yearMonth, now);
 }
 
 export function rentalSettlementRowEmpty(row: any) {
