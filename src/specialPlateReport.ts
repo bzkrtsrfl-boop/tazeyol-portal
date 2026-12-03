@@ -4,7 +4,7 @@ import {
   rentalPlateKey,
   rentalVisitMoney
 } from './rentalMath';
-import { formatMoneyTR, roundMoney } from './money';
+import { formatMoneyTR, formatNumTR, roundMoney } from './money';
 import { COMPANY_IDENTITY } from './companyIdentity';
 import { inferVehicleChargeKind } from './vehicleCharge';
 
@@ -94,7 +94,7 @@ export function specialPlateKey(p: string) {
   return rentalPlateKey(p);
 }
 
-/** Rapor ayı Ekim ise araç masraf faturaları Kasım’dan okunur. */
+/** Gelir rapor ayının kiralığı. Bakım ve ceza bir sonraki aydan: Ekim geliri, Kasım masrafı. */
 export function expenseMonthAfter(ym: string) {
   const [y, m] = String(ym || '').split('-').map(Number);
   if (!y || !m) return '';
@@ -224,10 +224,10 @@ function policyLineTitle(kind: string, veh: any, fallback: string) {
   return fallback;
 }
 
-/** Ceza ve ödenmiş poliçe/yasal kalemlerde ödeme-vade; diğerlerinde işlem tarihi. */
+/** Ceza ve poliçe vade/ödeme günü. Bakım ve lastik fatura tarihi; ödeme günü ayı değiştirmez. */
 export function expenseBookDate(inv: any) {
   const kind = classifyPlateMasraf(inv);
-  const raw = (kind === 'traffic_fines' || POLICY_KINDS.has(kind) || isPaidExpense(inv))
+  const raw = (kind === 'traffic_fines' || POLICY_KINDS.has(kind))
     ? (inv?.due_date || inv?.issue_date || inv?.created_at)
     : (inv?.issue_date || inv?.due_date || inv?.created_at);
   return calendarDayFromValue(raw);
@@ -602,62 +602,88 @@ export function specialPlatePdfMarkup(opts: {
     ['Filo işletme payı', formatMoneyTR(d.isletmePayi)],
     ['Toplam gider', formatMoneyTR(d.giderToplam)]
   ];
-  const zebra = (rows: [string, string][]) => rows.map(([k, v], i) => `
-    <tr style="background:${i % 2 === 0 ? '#ffffff' : '#f1f5f9'}">
-      <td style="padding:5px 10px;color:#64748b;font-size:10px;border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
-      <td style="padding:5px 10px;text-align:right;font-weight:700;font-size:10px;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
-    </tr>`).join('');
+  const side = (rows: [string, string][], tone: string) => rows.map(([k, v], i) => {
+    const last = i === rows.length - 1;
+    return `
+    <tr style="background:${last ? tone : (i % 2 === 0 ? '#ffffff' : '#f8fafc')}">
+      <td style="padding:7px 12px;color:${last ? '#0f172a' : '#64748b'};font-size:11px;font-weight:${last ? '800' : '500'};border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
+      <td style="padding:7px 12px;text-align:right;font-weight:800;font-size:${last ? '12px' : '11px'};color:#0f172a;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
+    </tr>`;
+  }).join('');
   const masraf = (opts.lines || []).map((l, i) => `
     <tr style="background:${i % 2 === 0 ? '#ffffff' : '#f8fafc'}">
-      <td style="padding:4px 8px;font-size:9px;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escHtml(l.date)}</td>
-      <td style="padding:4px 8px;font-size:9px;border-bottom:1px solid #e2e8f0">${escHtml(l.kind)}</td>
-      <td style="padding:4px 8px;font-size:9px;border-bottom:1px solid #e2e8f0">${escHtml(l.title)}</td>
-      <td style="padding:4px 8px;font-size:9px;text-align:right;font-weight:700;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escHtml(formatMoneyTR(l.amount))}</td>
+      <td style="padding:8px 10px;font-size:11px;border-bottom:1px solid #e2e8f0;white-space:nowrap;color:#475569">${escHtml(l.date)}</td>
+      <td style="padding:8px 10px;font-size:11px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:700">${escHtml(l.kind)}</td>
+      <td style="padding:8px 10px;font-size:11px;border-bottom:1px solid #e2e8f0;color:#334155">${escHtml(l.title)}</td>
+      <td style="padding:8px 10px;font-size:11px;text-align:right;font-weight:800;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escHtml(formatMoneyTR(l.amount))}</td>
     </tr>`).join('');
+  const kpi = (label: string, value: string) => `
+    <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px">
+      <div style="font-size:8px;font-weight:800;letter-spacing:1px;color:#64748b">${escHtml(label)}</div>
+      <div style="font-size:13px;font-weight:900;color:#0f172a;margin-top:2px">${escHtml(value)}</div>
+    </div>`;
   return `
-  <div style="width:794px;padding:18px 28px 16px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:10px">
-      <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:44px;max-width:220px;object-fit:contain" />
-      <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:44px;max-width:220px;object-fit:contain" />
-    </div>
-    <div style="margin-top:6px;font-size:9px;color:#475569">${escHtml(co.tagline)}</div>
-    <div style="text-align:center;margin:12px 0 10px">
-      <div style="font-size:10px;font-weight:900;letter-spacing:2.5px;color:#009fe3">ÖZEL PLAKA RAPORU</div>
-      <div style="font-size:16px;font-weight:800;margin-top:4px">${escHtml(opts.monthLabel)} · ${escHtml(opts.plate)}</div>
-      <div style="font-size:10px;color:#64748b;margin-top:3px">Şoför: ${escHtml(opts.driver || '—')}</div>
-    </div>
-    <div style="display:flex;gap:12px">
-      <div style="flex:1">
-        <div style="background:#059669;color:#fff;font-size:11px;font-weight:800;padding:8px 12px">GELİR</div>
-        <table style="width:100%;border-collapse:collapse">${zebra(gelir)}</table>
+  <div style="width:794px;height:1123px;box-sizing:border-box;padding:22px 26px 18px;display:flex;flex-direction:column;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;padding-bottom:10px;border-bottom:3px solid #009fe3">
+      <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:42px;max-width:200px;object-fit:contain" />
+      <div style="text-align:right">
+        <div style="font-size:9px;font-weight:800;letter-spacing:1.6px;color:#009fe3">ÖZEL PLAKA RAPORU</div>
+        <div style="font-size:8px;color:#64748b;margin-top:2px">${escHtml(co.tagline)}</div>
       </div>
-      <div style="flex:1">
-        <div style="background:#e11d48;color:#fff;font-size:11px;font-weight:800;padding:8px 12px">GİDER</div>
-        <table style="width:100%;border-collapse:collapse">${zebra(gider)}</table>
+      <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:42px;max-width:180px;object-fit:contain" />
+    </div>
+    <div style="margin-top:14px;background:#0f2744;color:#fff;border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:flex-end;border-bottom:4px solid #009fe3">
+      <div>
+        <div style="font-size:11px;font-weight:700;letter-spacing:1px;opacity:.85">${escHtml(opts.monthLabel)}</div>
+        <div style="font-size:22px;font-weight:900;letter-spacing:.4px;margin-top:2px">${escHtml(opts.plate)}</div>
+      </div>
+      <div style="text-align:right;font-size:12px;font-weight:700">Şoför<br/><span style="font-size:14px;font-weight:900">${escHtml(opts.driver || '—')}</span></div>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      ${kpi('MESAFE', `${formatNumTR(d.km, 0)} km`)}
+      ${kpi('YAKIT', `${formatNumTR(d.fuelLt, 2)} lt · %${formatNumTR(d.fuelRate, 2)}`)}
+      ${kpi('KDV’Lİ FATURA', formatMoneyTR(d.gelirKdvli))}
+    </div>
+    <div style="display:flex;gap:10px;margin-top:12px">
+      <div style="flex:1;border:1px solid #a7f3d0;border-radius:12px;overflow:hidden">
+        <div style="background:#059669;color:#fff;font-size:12px;font-weight:800;letter-spacing:1px;padding:8px 12px">GELİR</div>
+        <table style="width:100%;border-collapse:collapse">${side(gelir, '#ecfdf5')}</table>
+      </div>
+      <div style="flex:1;border:1px solid #fecdd3;border-radius:12px;overflow:hidden">
+        <div style="background:#e11d48;color:#fff;font-size:12px;font-weight:800;letter-spacing:1px;padding:8px 12px">GİDER</div>
+        <table style="width:100%;border-collapse:collapse">${side(gider, '#fff1f2')}</table>
       </div>
     </div>
-    <div style="margin-top:10px;background:#0f2744;color:#ffffff;padding:10px 14px">
-      <div style="font-size:8px;letter-spacing:2px;opacity:.75">KALAN</div>
-      <div style="font-size:20px;font-weight:900;margin-top:2px">${escHtml(formatMoneyTR(d.kalan))}</div>
-      <div style="font-size:10px;margin-top:4px;opacity:.9">${escHtml(String(d.km))} km · yakıt %${escHtml(String(d.fuelRate))} · birim ${escHtml(formatMoneyTR(d.fuelUnit))}</div>
+    <div style="margin-top:12px;background:#0f2744;color:#ffffff;border-radius:12px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <div style="font-size:9px;letter-spacing:2px;font-weight:800;opacity:.7">KALAN</div>
+        <div style="font-size:26px;font-weight:900;margin-top:2px">${escHtml(formatMoneyTR(d.kalan))}</div>
+      </div>
+      <div style="text-align:right;font-size:11px;line-height:1.45;opacity:.9">
+        Yakıt birim ${escHtml(formatMoneyTR(d.fuelUnit))}<br/>
+        KDV’li birim ${escHtml(formatMoneyTR(d.kdvFuelUnit))}
+      </div>
     </div>
-    <div style="margin-top:10px;font-size:9px;font-weight:800;color:#334155">ARAÇ MASRAF KALEMLERİ</div>
-    <table style="width:100%;border-collapse:collapse;margin-top:6px">
-      <thead>
-        <tr style="background:#f1f5f9">
-          <th style="text-align:left;padding:7px 10px;font-size:9px">TARİH</th>
-          <th style="text-align:left;padding:7px 10px;font-size:9px">TÜR</th>
-          <th style="text-align:left;padding:7px 10px;font-size:9px">AÇIKLAMA</th>
-          <th style="text-align:right;padding:7px 10px;font-size:9px">TUTAR</th>
-        </tr>
-      </thead>
-      <tbody>${masraf || '<tr><td colspan="4" style="padding:12px;font-size:10px;color:#94a3b8">Kalem yok</td></tr>'}</tbody>
-    </table>
-    <div style="margin-top:12px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:8px;color:#64748b;line-height:1.45">
-      <div style="font-weight:800;color:#0f2744;font-size:10px">${escHtml(co.legalName)}</div>
-      ${escHtml(co.address)}<br/>
-      ${escHtml(co.district)} · ${escHtml(co.phone)}<br/>
-      Bu rapor bilgi içindir; kasa, cari ve hakediş bu rapordan yazılmaz.
+    <div style="margin-top:12px;flex:1;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;display:flex;flex-direction:column">
+      <div style="background:#f1f5f9;padding:8px 12px;font-size:11px;font-weight:800;letter-spacing:.6px;color:#334155">ARAÇ MASRAF KALEMLERİ</div>
+      <table style="width:100%;border-collapse:collapse">
+        <thead>
+          <tr style="background:#ffffff">
+            <th style="text-align:left;padding:7px 10px;font-size:9px;color:#64748b;letter-spacing:.6px">TARİH</th>
+            <th style="text-align:left;padding:7px 10px;font-size:9px;color:#64748b;letter-spacing:.6px">TÜR</th>
+            <th style="text-align:left;padding:7px 10px;font-size:9px;color:#64748b;letter-spacing:.6px">AÇIKLAMA</th>
+            <th style="text-align:right;padding:7px 10px;font-size:9px;color:#64748b;letter-spacing:.6px">TUTAR</th>
+          </tr>
+        </thead>
+        <tbody>${masraf || '<tr><td colspan="4" style="padding:16px;font-size:11px;color:#94a3b8">Bu ay plakalı masraf yok.</td></tr>'}</tbody>
+      </table>
+    </div>
+    <div style="margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:8px;color:#64748b;line-height:1.4;display:flex;justify-content:space-between;gap:12px">
+      <div>
+        <div style="font-weight:800;color:#0f2744;font-size:9px">${escHtml(co.legalName)}</div>
+        ${escHtml(co.address)} · ${escHtml(co.phone)}
+      </div>
+      <div style="text-align:right;max-width:220px">Bilgi raporudur. Kasa, cari ve hakediş bu sayfadan yazılmaz.</div>
     </div>
   </div>`;
 }

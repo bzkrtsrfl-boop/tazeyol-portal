@@ -71,12 +71,15 @@ async function htmlNodeToPdfBlob(html: string) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
   let imgW = pageW;
   let imgH = (canvas.height * pageW) / canvas.width;
+  let x = 0;
+  let y = 0;
   if (imgH > pageH) {
     imgW = (pageW * pageH) / imgH;
     imgH = pageH;
+    x = (pageW - imgW) / 2;
   }
-  const img = canvas.toDataURL('image/png');
-  doc.addImage(img, 'PNG', (pageW - imgW) / 2, 0, imgW, imgH);
+  const img = canvas.toDataURL('image/jpeg', 0.92);
+  doc.addImage(img, 'JPEG', x, y, imgW, imgH);
   return doc.output('blob');
 }
 
@@ -517,7 +520,7 @@ export default function SpecialPlateReportPage({
           Araç masraf · {yearMonthTrLabel(ym)} / {yearMonthTrLabel(expenseYm)}
         </p>
         <p className="text-[11px] text-slate-400">
-          Bakım ve ceza sonraki aydan. Ödenmiş kasko, trafik sigortası, MTV ve muayene rapor ayı veya sonraki aydaysa alt listede durur.
+          Gelir bu ayın kiralık satırı. Bakım, lastik ve ceza sonraki aydan, fatura tarihine göre. Ödenmiş kasko, trafik sigortası, MTV ve muayene rapor ayı veya sonraki aydaysa alt listede durur.
         </p>
         {expenses.length === 0 && (
           <p className="text-xs text-slate-400">Bu ayda plakalı bakım/ceza/sigorta faturası yok.</p>

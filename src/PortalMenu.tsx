@@ -22,7 +22,6 @@ type Props = {
   sidebarGroups: Group[];
   filoMenus: Depot[];
   rentalMenus: RentalG[];
-  expandAll?: boolean;
   onHome: () => void;
   onNavigate: (id: string, extra?: { filoDepot?: string; rentalGroup?: string }) => void;
 };
@@ -37,14 +36,13 @@ export default function PortalMenu({
   sidebarGroups,
   filoMenus,
   rentalMenus,
-  expandAll = false,
   onHome,
   onNavigate
 }: Props) {
   const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState<Record<string, boolean>>({});
-  const [filoOpen, setFiloOpen] = useState(expandAll);
-  const [rentalOpen, setRentalOpen] = useState(expandAll);
+  const [filoOpen, setFiloOpen] = useState(false);
+  const [rentalOpen, setRentalOpen] = useState(false);
 
   const go = (id: string, extra?: { filoDepot?: string; rentalGroup?: string }) => {
     setOpen(false);
@@ -98,7 +96,7 @@ export default function PortalMenu({
               )}
               {sidebarGroups.map(group => {
                 const inThis = group.items.some(i => i.id === activeTab);
-                const groupOpen = expandAll ? groups[group.id] !== false : (groups[group.id] ?? inThis);
+                const groupOpen = groups[group.id] ?? inThis;
                 return (
                   <div key={group.id}>
                     <button

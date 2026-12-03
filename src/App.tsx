@@ -2789,6 +2789,7 @@ export default function App() {
   const [isCashLedgerOpen, setIsCashLedgerOpen] = useState(false);
   const [cashLedgerFrom, setCashLedgerFrom] = useState('');
   const [cashLedgerTo, setCashLedgerTo] = useState('');
+  const [cashLedgerSort, setCashLedgerSort] = useState<{ key: 'date' | 'label' | 'title' | 'inflow' | 'outflow' | 'balance'; dir: 'asc' | 'desc' }>({ key: 'date', dir: 'desc' });
   const [cashDepositFormData, setCashDepositFormData] = useState({
     depositType: 'partner_capital',
     amount: '',
@@ -3873,6 +3874,29 @@ export default function App() {
     };
   }, [dbInvoices, dbCreditCards, cashLedgerFrom, cashLedgerTo, cashInRows, cashOutRows, cashBookOpening, cashStartDate]);
 
+  const cashLedgerLines = useMemo(() => {
+    const lines = cashLedgerView.lines || [];
+    const { key, dir } = cashLedgerSort;
+    const mul = dir === 'asc' ? 1 : -1;
+    const num = (line: any) => {
+      if (key === 'inflow') return Number(line.inflow) || 0;
+      if (key === 'outflow') return Number(line.outflow) || 0;
+      const b = line.balance;
+      return b == null || Number.isNaN(Number(b)) ? 0 : Number(b);
+    };
+    return lines
+      .map((line, i) => ({ line, i }))
+      .sort((a, b) => {
+        let cmp = 0;
+        if (key === 'date') cmp = String(a.line.date).localeCompare(String(b.line.date));
+        else if (key === 'label' || key === 'title') cmp = String(a.line[key] || '').localeCompare(String(b.line[key] || ''), 'tr');
+        else cmp = num(a.line) - num(b.line);
+        if (cmp === 0) return a.i - b.i;
+        return cmp * mul;
+      })
+      .map(x => x.line);
+  }, [cashLedgerView.lines, cashLedgerSort]);
+
   // 9. MÜŞTERİ SATIŞLARI (MİGROS & GERÇEK CARİ EŞLEŞMESİ)
   const salesDetailedList = useMemo(() => {
     return dbInvoices
@@ -3898,14 +3922,6 @@ export default function App() {
         };
       });
   }, [dbInvoices, dbCustomers]);
-
-  const receiptOpenInvoices = useMemo(() => {
-    const name = String(newReceiptFormData.customerName || '').trim();
-    if (!name) return [];
-    return salesDetailedList
-      .filter(s => s.status !== 'paid' && String(s.customerName || '') === name)
-      .sort((a, b) => String(b.issue_date || '').localeCompare(String(a.issue_date || '')));
-  }, [salesDetailedList, newReceiptFormData.customerName]);
 
   const customerBalances = useMemo(() => {
     const belongsTo = (inv: any, customer: Customer) =>
@@ -6100,6 +6116,16 @@ export default function App() {
     }
   };
 
+  const priorCollectionsForSale = (sale: any) => {
+    const keys = extractSalesInvoiceKeys(`${sale?.cleanInvoiceNo || ''} ${sale?.invoice_no || ''}`);
+    if (!keys.length) return [];
+    const keySet = new Set(keys);
+    return (dbInvoices || [])
+      .filter((i: any) => String(i.category || '') === 'customer_collection' && extractSalesInvoiceKeys(i.invoice_no).some(k => keySet.has(k)))
+      .sort((a: any, b: any) => String(a.issue_date || '').localeCompare(String(b.issue_date || '')));
+  };
+  const moneyTr = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   // 15. TAHSİLAT AÇMA VE KAYDETME
   const handleOpenReceiptFromSale = (saleInvoice: any) => {
     const customerName = saleInvoice.customerName || '';
@@ -6112,17 +6138,23 @@ export default function App() {
       amount: remaining > 0 ? String(Math.min(remaining, invAmt || remaining)) : (invAmt ? String(invAmt) : ''),
       targetAccount: 'bank',
       date: new Date().toISOString().split('T')[0],
-      kind: 'invoice',
+      kind: 'collection',
       relatedInvoiceId: saleInvoice.id || null,
-      relatedInvoiceIds: saleInvoice.id != null ? [String(saleInvoice.id)] : []
+      relatedInvoiceIds: []
     });
     setIsNewReceiptModalOpen(true);
   };
 
   const handleSetSalePaidStatus = async (sale: any, nextStatus: 'paid' | 'unpaid') => {
     if (!isAdmin) return;
-    const label = nextStatus === 'paid' ? 'tahsil edildi' : 'tekrar açık';
-    if (!window.confirm(`${sale.invoice_no || sale.cleanInvoiceNo}\nBu faturayı ${label} işaretlemek istiyor musunuz?\nKasa hareketi oluşmaz.`)) return;
+    const no = sale.invoice_no || sale.cleanInvoiceNo;
+    if (nextStatus === 'paid') {
+      const prior = priorCollectionsForSale(sale);
+      const priorNote = prior.length
+        ? '\n' + prior.map((p: any) => `Bu fatura için ${moneyTr(cleanNumber(p.total_amount))} ₺, ${formatDateTR(p.issue_date)} tarihinde tahsil edilmişti.`).join('\n')
+        : '';
+      if (!window.confirm(`${no}\nBu faturayı kapatmak istiyor musunuz?\nKasaya ve cariye yeni tutar yazılmaz.${priorNote}`)) return;
+    } else if (!window.confirm(`${no}\nBu faturayı tekrar açığa almak istiyor musunuz?\nKasaya ve cariye yeni tutar yazılmaz.`)) return;
     try {
       const { error } = await supabase.from('invoices').update({ status: nextStatus }).eq('id', sale.id);
       if (error) throw error;
@@ -6191,11 +6223,14 @@ export default function App() {
       alert('Tahsilat tarihi zorunlu. Paranın bankaya girdiği günü yazın. Bugün kaydetseniz bile 23.10 ise 23.10 seçin.');
       return;
     }
-    if (isEArchiveNoiseTitle(newReceiptFormData.receiptNo) || /^(?:THS\s*-\s*)?(EA|EF|GIB)\d{8,}$/i.test(String(newReceiptFormData.receiptNo || '').trim())) {
-      alert('Fatura numarası tahsilat değildir. Gelen parayı tahsilat olarak girin; açıklamaya dekont notu yazabilirsiniz.');
-      return;
+    const linkedSale = salesDetailedList.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId));
+    const sameBefore = linkedSale
+      ? priorCollectionsForSale(linkedSale).filter((p: any) => Math.abs(cleanNumber(p.total_amount) - amt) < 0.02)
+      : [];
+    if (sameBefore.length) {
+      const lines = sameBefore.map((p: any) => `${formatDateTR(p.issue_date)} · ${moneyTr(cleanNumber(p.total_amount))} ₺`).join('\n');
+      if (!window.confirm(`Bu fatura için aynı tutar daha önce tahsil edilmiş:\n${lines}\n\nEski kayıt durur. ${formatDateTR(collectedOn)} tarihli yeni bir tahsilat daha eklensin mi?`)) return;
     }
-
     try {
       const note = String(newReceiptFormData.receiptNo || '').replace(/\s+-\s+/g, ' ').trim();
       const recTitle = `THS - ${note || 'Tahsilat'} - ${newReceiptFormData.customerName} - ${Date.now()}`;
@@ -6209,7 +6244,22 @@ export default function App() {
         status: 'paid'
       }]);
       if (insErr) throw insErr;
-      alert(`Tahsilat ${formatDateTR(collectedOn)} tarihinde kasaya ve cariye işlendi.`);
+      const linked = salesDetailedList.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId) && s.status !== 'paid');
+      const sameAsInvoice = !!linked && Math.abs(cleanNumber(linked.total_amount) - amt) < 0.02;
+      if (sameAsInvoice) {
+        const { error: stErr } = await supabase.from('invoices').update({ status: 'paid' }).eq('id', linked.id);
+        if (stErr) {
+          alert(`Tahsilat ${formatDateTR(collectedOn)} tarihinde kasaya işlendi. Fatura kapatılamadı: ${stErr.message}`);
+          setIsNewReceiptModalOpen(false);
+          loadPortalData();
+          return;
+        }
+      }
+      alert(sameAsInvoice
+        ? `Tahsilat ${formatDateTR(collectedOn)} tarihinde kasaya işlendi. Tutar fatura ile aynı olduğu için fatura kapatıldı.`
+        : linked
+          ? `Tahsilat ${formatDateTR(collectedOn)} tarihinde kasaya işlendi. Tutar fatura tutarından farklı olduğu için fatura açık kaldı.`
+          : `Tahsilat ${formatDateTR(collectedOn)} tarihinde kasaya ve cariye işlendi.`);
       setIsNewReceiptModalOpen(false);
       loadPortalData();
     } catch (err: any) {
@@ -8107,7 +8157,6 @@ export default function App() {
               sidebarGroups={sidebarGroups}
               filoMenus={filoMenuItems}
               rentalMenus={rentalMenuItems}
-              expandAll={isReporter}
               onHome={() => goTab((canViewMod('overview') ? 'overview' : (canViewMod('rental_settlements') ? 'rental_settlements' : (sidebarItems[0]?.id as any) || 'overview')) as typeof activeTab)}
               onNavigate={(id, extra) => goTab(id as typeof activeTab, extra)}
             />
@@ -9082,50 +9131,28 @@ export default function App() {
                       <td className="py-3 px-3 text-right font-bold text-slate-900 text-sm">
                         {cleanNumber(sale.total_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                       </td>
-                      <td className="py-3 px-3 text-center">
-                        {sale.status === 'paid' ? (
-                          <div className="flex flex-col items-center gap-1">
-                          <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-1 rounded-full">
-                              Tahsil edildi
-                          </span>
-                            {isAdmin && (
-                              <>
-                              <button
-                                type="button"
-                                onClick={() => openEditSaleModal(sale)}
-                                className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline"
-                              >
-                                Düzenle
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSetSalePaidStatus(sale, 'unpaid')}
-                                className="text-[10px] font-bold text-slate-500 hover:text-slate-800 underline"
-                              >
-                                Açığa al
-                              </button>
-                              </>
-                            )}
-                          </div>
-                        ) : (
-                          isAdmin && (
+                      <td className="py-3 px-2 text-center">
+                        {isAdmin ? (
+                          sale.status === 'paid' ? (
                             <div className="flex flex-col items-center gap-1">
-                            <button 
-                                type="button"
-                              onClick={() => handleOpenReceiptFromSale(sale)}
-                                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] px-3 py-1.5 rounded-lg flex items-center gap-1 shadow-sm transition"
-                              >
-                                <Coins className="w-3.5 h-3.5" /> Kapat
-                            </button>
-                              <button
-                                type="button"
-                                onClick={() => openEditSaleModal(sale)}
-                                className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline"
-                              >
-                                Düzenle
-                              </button>
+                              <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-1 rounded-full">Kapalı</span>
+                              <button type="button" onClick={() => handleOpenReceiptFromSale(sale)} className="text-[10px] font-bold text-emerald-700 hover:text-emerald-900 underline">Tahsil et</button>
+                              <button type="button" onClick={() => openEditSaleModal(sale)} className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline">Düzenle</button>
+                              <button type="button" onClick={() => handleSetSalePaidStatus(sale, 'unpaid')} className="text-[10px] font-bold text-slate-500 hover:text-slate-800 underline">Açığa al</button>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-center gap-1.5">
+                              <div className="flex gap-1">
+                                <button type="button" onClick={() => handleOpenReceiptFromSale(sale)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] px-2.5 py-1.5 rounded-lg shadow-sm">Tahsil et</button>
+                                <button type="button" onClick={() => handleSetSalePaidStatus(sale, 'paid')} className="bg-slate-800 hover:bg-slate-900 text-white font-bold text-[11px] px-2.5 py-1.5 rounded-lg shadow-sm">Kapat</button>
+                              </div>
+                              <button type="button" onClick={() => openEditSaleModal(sale)} className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline">Düzenle</button>
                             </div>
                           )
+                        ) : (
+                          <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${sale.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-600 text-white'}`}>
+                            {sale.status === 'paid' ? 'Kapalı' : 'Açık'}
+                          </span>
                         )}
                       </td>
                     </tr>
@@ -11008,7 +11035,19 @@ export default function App() {
               </div>
               {isAdmin && (
                 <button 
-                  onClick={() => setIsNewReceiptModalOpen(true)}
+                  onClick={() => {
+                    setNewReceiptFormData({
+                      customerName: dbCustomers[0]?.name || '',
+                      receiptNo: '',
+                      amount: '',
+                      targetAccount: 'bank',
+                      date: new Date().toISOString().split('T')[0],
+                      kind: 'collection',
+                      relatedInvoiceId: null,
+                      relatedInvoiceIds: []
+                    });
+                    setIsNewReceiptModalOpen(true);
+                  }}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
                   <Coins className="w-4 h-4" /> Manuel Tahsilat Ekle
                 </button>
@@ -12687,25 +12726,15 @@ export default function App() {
 
       {isNewReceiptModalOpen && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => setIsNewReceiptModalOpen(false))}>
-          <div className={`bg-white rounded-2xl w-full p-6 shadow-xl border border-slate-100 ${newReceiptFormData.kind === 'invoice' ? 'max-w-lg' : 'max-w-md'}`}>
+          <div className="bg-white rounded-2xl w-full max-w-md p-6 shadow-xl border border-slate-100">
             <div className="flex justify-between items-center pb-4 border-b border-slate-100">
               <h3 className="font-bold text-slate-900 text-base">Müşteri tahsilatı</h3>
               <button onClick={() => setIsNewReceiptModalOpen(false)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={handleSaveNewReceipt} className="mt-4 space-y-3 text-xs">
               <p className="text-[11px] text-slate-500 bg-amber-50 border border-amber-100 rounded-lg p-2">
-                {newReceiptFormData.kind === 'invoice'
-                  ? 'Fatura kapat: seçilen fatura tahsil edildi olur ve açık listeden çıkar. Kasaya ve cariye yeni tutar yazılmaz. Para daha önce tahsilat veya hal kaydıyla girdiyse bu yeter.'
-                  : 'Gelen her para tahsilattır. Açıklama boşsa kayıt tahsilat olur; fazla ödeme cariyi eksi bırakır.'}
+                Tarih ve tutar kasaya tahsilat yazar. Tutar, satırdan açılan fatura tutarıyla aynıysa fatura da kapanır. Farklıysa fatura açık kalır. Açıklamada fatura numarası durabilir.
               </p>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Kayıt türü</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, kind: 'collection', relatedInvoiceId: null, relatedInvoiceIds: [] })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.kind !== 'invoice' ? 'bg-emerald-50 border-emerald-500 text-emerald-800 font-bold' : 'bg-white border-slate-200'}`}>Tahsilat</button>
-                  <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, kind: 'invoice', relatedInvoiceId: null, relatedInvoiceIds: [], amount: '' })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.kind === 'invoice' ? 'bg-emerald-50 border-emerald-500 text-emerald-800 font-bold' : 'bg-white border-slate-200'}`}>Fatura kapat</button>
-                </div>
-              </div>
-              {newReceiptFormData.kind !== 'invoice' && (
               <div>
                 <label className="block font-semibold text-slate-800 mb-1">Tahsil edildiği tarih (banka günü)</label>
                 <input
@@ -12717,7 +12746,6 @@ export default function App() {
                 />
                 <span className="text-[10px] text-slate-400 mt-0.5 block">Bugünün tarihi otomatik gelir; gerçek gün farklıysa değiştirin.</span>
               </div>
-              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Müşteri / Cari Adı</label>
                 {dbCustomers.length > 0 ? (
@@ -12736,58 +12764,6 @@ export default function App() {
                 <PortalInput type="text" value={newReceiptFormData.customerName} onChange={e => setNewReceiptFormData({ ...newReceiptFormData, customerName: e.target.value, relatedInvoiceId: null, relatedInvoiceIds: [] })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" required />
                 )}
               </div>
-              {newReceiptFormData.kind === 'invoice' && (
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Açık faturalar</label>
-                  <p className="text-[10px] text-slate-400 mb-1">İşaretlenen fatura tahsil edildi olur. Tutar kasaya yazılmaz.</p>
-                  {!newReceiptFormData.customerName ? (
-                    <p className="text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg p-3">Önce müşteri seçin.</p>
-                  ) : receiptOpenInvoices.length === 0 ? (
-                    <p className="text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg p-3">Bu müşterinin açık faturası yok.</p>
-                  ) : (
-                    <div className="max-h-48 overflow-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
-                      {receiptOpenInvoices.map(inv => {
-                        const selected = (newReceiptFormData.relatedInvoiceIds || []).includes(String(inv.id))
-                          || String(newReceiptFormData.relatedInvoiceId) === String(inv.id);
-                        const tutar = cleanNumber(inv.total_amount);
-                        return (
-                          <button
-                            key={inv.id}
-                            type="button"
-                            onClick={() => {
-                              const id = String(inv.id);
-                              const cur = (newReceiptFormData.relatedInvoiceIds || []).map(String);
-                              const on = cur.includes(id) || String(newReceiptFormData.relatedInvoiceId) === id;
-                              const next = on ? cur.filter(x => x !== id) : [...cur.filter(x => x !== id), id];
-                              const first = receiptOpenInvoices.find(x => next.includes(String(x.id)));
-                              setNewReceiptFormData({
-                                ...newReceiptFormData,
-                                relatedInvoiceIds: next,
-                                relatedInvoiceId: first ? first.id : null,
-                                receiptNo: first ? (first.cleanInvoiceNo || first.invoice_no || '') : '',
-                                amount: ''
-                              });
-                            }}
-                            className={`w-full text-left px-3 py-2.5 transition ${selected ? 'bg-emerald-50' : 'bg-white hover:bg-slate-50'}`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="flex items-center gap-2 min-w-0">
-                                {selected
-                                  ? <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0" />
-                                  : <Square className="w-4 h-4 text-slate-300 shrink-0" />}
-                                <span className="font-mono font-bold text-blue-700">{inv.cleanInvoiceNo || inv.invoice_no}</span>
-                              </span>
-                              <span className="font-black text-slate-900 tabular-nums">{tutar.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
-                            </div>
-                            <div className="text-[10px] text-slate-500 mt-0.5 pl-6">{formatDateTR(inv.issue_date)}{inv.description ? ` · ${inv.description}` : ''}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-              {newReceiptFormData.kind !== 'invoice' && (
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Tahsilat Hesabı</label>
                 <div className="grid grid-cols-2 gap-2">
@@ -12795,22 +12771,17 @@ export default function App() {
                   <button type="button" onClick={() => setNewReceiptFormData({ ...newReceiptFormData, targetAccount: 'cash' })} className={`p-2 rounded-lg border text-center transition ${newReceiptFormData.targetAccount === 'cash' ? 'bg-blue-50 border-blue-500 text-blue-700 font-bold' : 'bg-white border-slate-200'}`}>💵 Kasa (Elden Nakit)</button>
                 </div>
               </div>
-              )}
-              {newReceiptFormData.kind !== 'invoice' && (
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Açıklama</label>
-                <PortalInput type="text" placeholder="Boş bırakılırsa tahsilat. Gerekirse: haftalık avans, dekont no…" value={newReceiptFormData.receiptNo} onChange={e => setNewReceiptFormData({ ...newReceiptFormData, receiptNo: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" />
+                <PortalInput type="text" placeholder="Boş bırakılırsa tahsilat. Fatura no veya dekont yazılabilir." value={newReceiptFormData.receiptNo} onChange={e => setNewReceiptFormData({ ...newReceiptFormData, receiptNo: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" />
               </div>
-              )}
-              {newReceiptFormData.kind !== 'invoice' && (
-                <div>
+              <div>
                   <label className="block font-semibold text-slate-700 mb-1">Tutar (TL)</label>
                   <PortalInput type="text" value={newReceiptFormData.amount} onChange={e => setNewReceiptFormData({ ...newReceiptFormData, amount: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold text-emerald-600 text-sm" required />
                 </div>
-              )}
               <div className="pt-2 flex gap-3">
                 <button type="button" onClick={() => setIsNewReceiptModalOpen(false)} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
-                <button type="submit" className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-medium">{newReceiptFormData.kind === 'invoice' ? ((newReceiptFormData.relatedInvoiceIds || []).length > 1 ? 'Faturaları kapat' : 'Faturayı kapat') : 'Tahsilatı kaydet'}</button>
+                <button type="submit" className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-medium">Tahsilatı kaydet</button>
               </div>
             </form>
           </div>
@@ -12865,16 +12836,26 @@ export default function App() {
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 text-slate-500 font-bold uppercase sticky top-0">
                   <tr>
-                    <th className="py-2 px-2">Tarih</th>
-                    <th className="py-2 px-2">Tür</th>
-                    <th className="py-2 px-2">Açıklama</th>
-                    <th className="py-2 px-2 text-right">Giriş</th>
-                    <th className="py-2 px-2 text-right">Çıkış</th>
-                    <th className="py-2 px-2 text-right">Bakiye</th>
+                    {([
+                      ['date', 'Tarih', ''],
+                      ['label', 'Tür', ''],
+                      ['title', 'Açıklama', ''],
+                      ['inflow', 'Giriş', 'text-right'],
+                      ['outflow', 'Çıkış', 'text-right'],
+                      ['balance', 'Bakiye', 'text-right']
+                    ] as const).map(([key, label, align]) => (
+                      <th
+                        key={key}
+                        onClick={() => setCashLedgerSort(prev => ({ key, dir: prev.key === key && prev.dir === 'asc' ? 'desc' : 'asc' }))}
+                        className={`py-2 px-2 cursor-pointer hover:text-blue-600 select-none ${align}`}
+                      >
+                        {label} {cashLedgerSort.key === key ? (cashLedgerSort.dir === 'asc' ? '↑' : '↓') : '⇕'}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {cashLedgerView.lines.map(line => (
+                  {cashLedgerLines.map(line => (
                     <tr key={String(line.id)} className={line.isHist ? 'bg-amber-50/40 text-slate-400' : line.isOpen ? 'bg-slate-50' : 'hover:bg-slate-50'}>
                       <td className="py-2 px-2 whitespace-nowrap text-slate-600">{formatDateTR(line.date)}</td>
                       <td className="py-2 px-2 font-semibold text-slate-800">
