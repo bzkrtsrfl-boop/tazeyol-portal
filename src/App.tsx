@@ -4673,7 +4673,7 @@ export default function App() {
         });
       });
     });
-    // Peşin avans yalnız caride; açık 1 nci / 2 nci dilime yazılmaz. Taksit yalnızca 1 nci nete yansır.
+    // Taksit yalnız 1 nci nete iner. Peşin, eski ödemede düşüldüyse bir daha yazılmaz. Caride hâlâ açık olan peşin, ödenmemiş 1 nci sonra 2 nciden iner.
 
     type Pay = { date: string; desc: string; amount: number; type: string; ledgerId?: any };
     const pays: Pay[] = [...divertedPays];
@@ -4762,9 +4762,6 @@ export default function App() {
     const visiblePays = normalizeSeptWavePays(collapsedPays, septTotal, pesinAdvanceTotal, septInstCut);
 
     slots.forEach(s => { s.remain = s.net; });
-    const leftoverAdvance = Math.round(
-      [...advanceRows].filter(a => a.inst <= 1).reduce((s, a) => s + a.amount, 0) * 100
-    ) / 100;
 
     visiblePays.forEach((p, idx) => {
       const term = payTermFromDesc(p.desc, p.type);
@@ -4795,6 +4792,23 @@ export default function App() {
     });
     const totalInvoice = Math.round(withBal.reduce((s, l) => s + l.debit, 0) * 100) / 100;
     const totalOut = Math.round(withBal.reduce((s, l) => s + l.credit, 0) * 100) / 100;
+    const balance = Math.round((totalInvoice - totalOut) * 100) / 100;
+    const pesinTotal = Math.round(advanceRows.filter(a => a.inst <= 1).reduce((s, a) => s + a.amount, 0) * 100) / 100;
+    const instTotal = Math.round(advanceRows.filter(a => a.inst > 1).reduce((s, a) => s + a.amount, 0) * 100) / 100;
+    const instApplied = Math.round(slots.reduce((s, sl) => s + Math.max(0, sl.gross - (sl.net || 0)), 0) * 100) / 100;
+    const instUnapplied = Math.round(Math.max(0, instTotal - instApplied) * 100) / 100;
+    const openGross = Math.round(slots.filter(s => !s.statusPaid).reduce((s, sl) => s + (sl.remain || 0), 0) * 100) / 100;
+    const gap = Math.round((openGross - balance) * 100) / 100;
+    let pesinStillOpen = Math.round(Math.max(0, Math.min(pesinTotal, gap - instUnapplied)) * 100) / 100;
+    slots.forEach(s => {
+      if (s.statusPaid || pesinStillOpen <= 0.009) return;
+      const remain = s.remain || 0;
+      if (remain <= 0.009) return;
+      const cut = Math.round(Math.min(remain, pesinStillOpen) * 100) / 100;
+      s.remain = Math.round((remain - cut) * 100) / 100;
+      pesinStillOpen = Math.round((pesinStillOpen - cut) * 100) / 100;
+    });
+    const leftoverAdvance = pesinStillOpen > 0.009 ? pesinStillOpen : 0;
     const iban = findContractorIban(contractorName);
     const invoiceIds = new Set(invoices.map((inv: any) => String(inv.id)));
     const openTerms = slots
@@ -4816,7 +4830,6 @@ export default function App() {
           iban
         };
       });
-    const balance = Math.round((totalInvoice - totalOut) * 100) / 100;
     return {
       lines: withBal,
       openTerms,
