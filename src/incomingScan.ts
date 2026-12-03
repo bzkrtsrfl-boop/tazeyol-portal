@@ -102,11 +102,20 @@ function sellerTaxNo(raw: string, invoiceNo: string) {
   return fromPage || '';
 }
 
+/** Fotoğraf okuma GIB numarasını böler: "GİB 2026 000000013". */
+function gibInvoiceNo(compact: string) {
+  const m = compact.match(/G\s*[İI1l|]\s*B(?:[\s.:_-]*\d){10,}/i);
+  if (!m) return '';
+  const digits = m[0].replace(/\D/g, '');
+  return digits.length >= 10 ? `GIB${digits}` : '';
+}
+
 export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanDraft {
   const raw = flatten(text);
   const compact = raw.replace(/\n/g, ' ');
 
-  let invoiceNo = firstMatch(compact, /\b(GIB\d{10,})\b/i)
+  let invoiceNo = gibInvoiceNo(compact)
+    || firstMatch(compact, /\b(GIB\d{10,})\b/i)
     || firstMatch(compact, /(?:fatura\s*(?:no|numaras[ıi]?)\s*[:.]?\s*)([A-ZÇĞİÖŞÜ]{2,5}\d{8,})/i)
     || firstMatch(compact, /\b([A-Z]{2,5}\d{10,})\b/);
   invoiceNo = invoiceNo.replace(/\s+/g, '').toUpperCase();
@@ -253,7 +262,9 @@ export async function scanIncomingFile(file: File): Promise<ScanDraft> {
         netAmount: '',
         sendKind: 'E-ARŞİV',
         source: 'pdf',
-        note: 'PDF okunamadı: ' + (err?.message || 'dosyayı görüntü olarak deneyin')
+        note: /failed to fetch|dynamically imported/i.test(String(err?.message || ''))
+          ? 'PDF okunamadı. Sayfa eski sürümde kalmış. Bir kez yenileyip aynı dosyayı tekrar okutun.'
+          : 'PDF okunamadı: ' + (err?.message || 'dosyayı görüntü olarak deneyin')
       };
     }
   }
