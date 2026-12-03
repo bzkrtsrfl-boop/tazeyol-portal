@@ -363,11 +363,13 @@ export default function TripSettlementsPage({
 
   return (
     <div className="space-y-3">
-      {tab === 'tanim' && isAdmin && (
+      {tab === 'tanim' && (isAdmin || role === 'reporter') && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
-          <div className="flex justify-end">
-            <button type="button" onClick={() => setTab('list')} className="px-3 py-1.5 rounded-lg border text-xs font-bold">Listeye dön</button>
+          <div className="flex justify-between items-center gap-2">
+            {!isAdmin && <p className="text-xs font-semibold text-slate-600">Salt okuma. Depo ve plaka değişmez.</p>}
+            <button type="button" onClick={() => setTab('list')} className="ml-auto px-3 py-1.5 rounded-lg border text-xs font-bold">Listeye dön</button>
           </div>
+          <fieldset disabled={!isAdmin} className="border-0 p-0 m-0 min-w-0 space-y-3">
           <div className="space-y-3">
           <div className="p-3 rounded-xl bg-slate-50 border space-y-2">
             <div className="text-xs font-bold text-slate-700">Depolar</div>
@@ -458,6 +460,7 @@ export default function TripSettlementsPage({
             <p className="text-[11px] text-slate-500 mt-2">Sarı satır: depo yok. Plakayı Araç Filosu’ndan tanımlayıp depoya atayın.</p>
           </div>
           </div>
+          </fieldset>
         </div>
       )}
 
@@ -514,7 +517,7 @@ export default function TripSettlementsPage({
                     Yakıt bizden {fuelTrack.fromUs} · eksik {fuelTrack.missing}
                   </button>
                 )}
-                {isAdmin && (
+                {(isAdmin || role === 'reporter') && (
                   <button type="button" onClick={() => setTab('tanim')} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">
                     Plaka ve depolar
                   </button>

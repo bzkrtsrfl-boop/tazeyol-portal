@@ -154,7 +154,7 @@ as $$
   select p.id, u.email::text, p.full_name, p.role, p.rental_work_group, p.created_at
   from public.profiles p
   join auth.users u on u.id = p.id
-  where public.is_admin()
+  where public.is_admin() or public.is_reporter()
   order by p.created_at;
 $$;
 
@@ -247,7 +247,7 @@ as $$
   select p.id, u.email::text, p.full_name, p.role, p.rental_work_group, p.rental_work_groups, p.portal_access, p.created_at
   from public.profiles p
   join auth.users u on u.id = p.id
-  where public.is_admin()
+  where public.is_admin() or public.is_reporter()
   order by p.created_at;
 $$;
 

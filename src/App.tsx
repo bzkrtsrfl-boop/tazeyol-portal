@@ -1033,7 +1033,7 @@ export default function App() {
   };
 
   const loadPortalUsers = async () => {
-    if (currentUserRole !== 'admin') return;
+    if (currentUserRole !== 'admin' && currentUserRole !== 'reporter') return;
     setPortalUsersBusy(true);
     setPortalUsersError('');
     const { data, error } = await supabase.rpc('list_portal_users');
@@ -1044,7 +1044,7 @@ export default function App() {
       return;
     }
     let rows = (data || []) as any[];
-    if (rows.length) {
+    if (rows.length && currentUserRole === 'admin') {
       const { data: extras } = await supabase
         .from('profiles')
         .select('id, portal_access, rental_work_groups, rental_work_group, filo_depots, role, full_name, is_active');
@@ -1769,7 +1769,6 @@ export default function App() {
   const isReporter = currentUserRole === 'reporter';
   const isSaha = currentUserRole === 'saha';
   const canViewMod = (mod: string) => {
-    if (mod === 'users') return isAdmin;
     if (isAdmin || isReporter) return true;
     if (mod === 'overview') return false;
     if (mod === 'hal_saha_report') {
@@ -1811,7 +1810,7 @@ export default function App() {
   }, [currentUserRole, portalAccess, activeTab]);
 
   useEffect(() => {
-    if (activeTab === 'users' && currentUserRole === 'admin') void loadPortalUsers();
+    if (activeTab === 'users' && (currentUserRole === 'admin' || currentUserRole === 'reporter')) void loadPortalUsers();
   }, [activeTab, currentUserRole]);
 
   const [subSearchTerm, setSubSearchTerm] = useState('');
@@ -1991,11 +1990,11 @@ export default function App() {
   });
   const [rentalWorkGroup, setRentalWorkGroup] = useState<(typeof RENTAL_WORK_GROUPS)[number]['id']>('magazalar');
   useEffect(() => {
-    if (!rentalAssignedGroups.length) return;
+    if (!isSaha || !rentalAssignedGroups.length) return;
     if (!rentalAssignedGroups.includes(rentalWorkGroup)) {
       setRentalWorkGroup(rentalAssignedGroups[0] as (typeof RENTAL_WORK_GROUPS)[number]['id']);
     }
-  }, [rentalAssignedGroups, rentalWorkGroup]);
+  }, [isSaha, rentalAssignedGroups, rentalWorkGroup]);
   useEffect(() => {
     const vis = filoVisibleDepots(currentUserRole, filoAssignedDepots, dbFiloDepots);
     if (vis.length && !vis.some(d => d.id === filoDepot)) setFiloDepot(vis[0].id);
@@ -8108,6 +8107,7 @@ export default function App() {
               sidebarGroups={sidebarGroups}
               filoMenus={filoMenuItems}
               rentalMenus={rentalMenuItems}
+              expandAll={isReporter}
               onHome={() => goTab((canViewMod('overview') ? 'overview' : (canViewMod('rental_settlements') ? 'rental_settlements' : (sidebarItems[0]?.id as any) || 'overview')) as typeof activeTab)}
               onNavigate={(id, extra) => goTab(id as typeof activeTab, extra)}
             />
@@ -13690,11 +13690,13 @@ export default function App() {
                         {meta.hasWorkDays && <label className="block"><span className="text-[10px] font-bold text-slate-500">Çalışma gün</span><PortalInput value={rentalSettlementForm.work_days} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, work_days: e.target.value })} className={entryCls} inputMode="numeric" /></label>}
                         <label className="block"><span className="text-[10px] font-bold text-slate-500">{meta.stopLabel}</span><PortalInput value={rentalSettlementForm.stop_count} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, stop_count: e.target.value, visit_prime: moneyInputValue(parseLocaleNumber(e.target.value) * unit) })} className={entryCls} inputMode="numeric" /></label>
                         {meta.hasHgs && <label className="block"><span className="text-[10px] font-bold text-slate-500">HGS ₺</span><PortalInput value={rentalSettlementForm.hgs} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, hgs: e.target.value })} className={entryCls} inputMode="decimal" /></label>}
-                        <label className="block"><span className="text-[10px] font-bold text-slate-500">Ek iş ₺</span><PortalInput value={rentalSettlementForm.extra_work} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, extra_work: e.target.value })} onBlur={e => setRentalSettlementForm(f => ({ ...f, extra_work: moneyInputValue(e.target.value) }))} className={entryCls} inputMode="decimal" /></label>
+                        <label className="block"><span className="text-[10px] font-bold text-slate-500">Ek iş ₺</span><PortalInput value={rentalSettlementForm.extra_work} disabled={locked} onChange={e => setRentalSettlementForm(f => ({ ...f, extra_work: e.target.value }))} onBlur={e => { const raw = e.target.value; setRentalSettlementForm(f => ({ ...f, extra_work: String(raw).trim() === '' ? '' : moneyInputValue(parseLocaleNumber(raw)) })); }} className={entryCls} inputMode="decimal" /></label>
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-1">{meta.stopLabel} × {unit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * unit)} uğrama (otomatik)</p>
+                      {!isAdmin && !isReporter && (
+                        <p className="text-[10px] text-slate-400 mt-1">{meta.stopLabel} × {unit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * unit)} uğrama (otomatik)</p>
+                      )}
                     </div>
-                    {isAdmin && (
+                    {(isAdmin || isReporter) && (
                       <div>
                         <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-2">Yönetici · zam / tarife</div>
                         <div className="grid grid-cols-2 gap-2">
@@ -13713,14 +13715,18 @@ export default function App() {
                             <PortalInput
                               value={rentalSettlementForm.muavin_fee}
                               disabled={locked}
-                              onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, muavin_fee: e.target.value })}
-                              onBlur={e => setRentalSettlementForm(f => ({ ...f, muavin_fee: moneyInputValue(e.target.value) }))}
+                              onChange={e => setRentalSettlementForm(f => ({ ...f, muavin_fee: e.target.value }))}
+                              onBlur={e => { const raw = e.target.value; setRentalSettlementForm(f => ({ ...f, muavin_fee: String(raw).trim() === '' ? '' : moneyInputValue(parseLocaleNumber(raw)) })); }}
                               className={adminCls}
                               inputMode="decimal"
                             />
                             <span className="block text-[10px] text-slate-400 mt-0.5">Künyeden gelir; sabit. Bu ay özel değiştirilebilir.</span>
                           </label>
-                          <label className="block col-span-2"><span className="text-[10px] font-bold text-slate-500">Uğrama primi override ₺</span><PortalInput value={rentalSettlementForm.visit_prime} disabled={locked} onChange={e => setRentalSettlementForm({ ...rentalSettlementForm, visit_prime: e.target.value })} className={adminCls} inputMode="decimal" /></label>
+                          <label className="block col-span-2">
+                            <span className="text-[10px] font-bold text-slate-500">Uğrama primi override ₺</span>
+                            <PortalInput value={rentalSettlementForm.visit_prime} disabled={locked} onChange={e => setRentalSettlementForm(f => ({ ...f, visit_prime: e.target.value }))} className={adminCls} inputMode="decimal" />
+                            <span className="block text-[10px] text-slate-400 mt-0.5">{meta.stopLabel} × {unit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ = {money(stopCount * unit)} uğrama (otomatik)</span>
+                          </label>
                         </div>
                       </div>
                     )}
@@ -14304,24 +14310,28 @@ export default function App() {
     </div>
   )}
 
-        {activeTab === 'users' && isAdmin && (
+        {activeTab === 'users' && (isAdmin || isReporter) && (
           <div className="space-y-3">
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="font-bold text-slate-900">Kullanıcı yetkileri</h3>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed max-w-3xl">
-                    <b>Kullanıcı ekle</b> ile e-posta ve şifreyi yazın; hesap burada açılır. Kişiye tıklayınca yalnız <b>görür</b> veya <b>görüp işler</b> menüleri görünür. <b>Yetki</b> ana menüyü açar; alt menüyü oradan seçersiniz. Yönetici tümünde işler, rapor tümünde görür. Pasif hesap giriş yapamaz.
+                    {isAdmin
+                      ? <>Kullanıcı ekle ile e-posta ve şifreyi yazın; hesap burada açılır. Kişiye tıklayınca yalnız görür veya görüp işler menüleri görünür. Yönetici tümünde işler, rapor tümünde görür. Pasif hesap giriş yapamaz.</>
+                      : <>Salt okuma. Tüm hesaplar görünür. Hesap açma, şifre ve yetki değişmez.</>}
                   </p>
                 </div>
                 <div className="flex gap-2">
                   <button type="button" onClick={() => void loadPortalUsers()} className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold">Listeyi yenile</button>
-                  <button type="button" onClick={() => { setNewPortalUserOpen(v => !v); setNewPortalUserHint(''); }} className="px-3 py-2 rounded-lg bg-[#009fe3] text-white text-xs font-bold">
-                    {newPortalUserOpen ? 'Vazgeç' : 'Kullanıcı ekle'}
-                  </button>
+                  {isAdmin && (
+                    <button type="button" onClick={() => { setNewPortalUserOpen(v => !v); setNewPortalUserHint(''); }} className="px-3 py-2 rounded-lg bg-[#009fe3] text-white text-xs font-bold">
+                      {newPortalUserOpen ? 'Vazgeç' : 'Kullanıcı ekle'}
+                    </button>
+                  )}
                 </div>
               </div>
-              {newPortalUserOpen && (
+              {isAdmin && newPortalUserOpen && (
                 <form onSubmit={handleCreatePortalUser} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-end border-t border-slate-100 pt-3">
                   <label className="block lg:col-span-2">
                     <span className="text-[10px] font-bold text-slate-500">E-posta</span>
@@ -14456,7 +14466,7 @@ export default function App() {
                   <div key={u.id} className={`bg-white rounded-2xl border p-4 space-y-3 ${draft.is_active === false ? 'opacity-70 border-slate-200' : u.id === currentUserId ? 'border-[#009fe3]' : 'border-slate-200'}`}>
                     <button
                       type="button"
-                      onClick={() => setSelectedPortalUserId(selected ? null : u.id)}
+                      onClick={() => { if (isAdmin) setSelectedPortalUserId(selected ? null : u.id); }}
                       className="w-full flex flex-wrap items-center gap-x-3 gap-y-1 text-left"
                     >
                       {u.id === currentUserId ? <span className="text-[10px] font-bold text-[#009fe3]">Siz</span> : null}
@@ -14469,9 +14479,9 @@ export default function App() {
                         {draft.is_active !== false ? 'Aktif' : 'Pasif'}
                       </span>
                       <span className="text-[11px] text-slate-500 sm:ml-auto">{portalAccessBrief(draft.role, access)}</span>
-                      <ChevronRight className={`w-4 h-4 text-slate-400 transition ${selected ? 'rotate-90' : ''}`} />
+                      {isAdmin && <ChevronRight className={`w-4 h-4 text-slate-400 transition ${selected ? 'rotate-90' : ''}`} />}
                     </button>
-                    {selected && (
+                    {selected && isAdmin && (
                     <>
                     <div className="flex flex-wrap gap-2 items-center">
                       <input

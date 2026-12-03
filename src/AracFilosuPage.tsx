@@ -766,7 +766,7 @@ export default function AracFilosuPage({
                   )}
                 </th>
               ))}
-              {canEdit && <th className="py-2 px-3" />}
+              <th className="py-2 px-3" />
             </tr>
           </thead>
           <tbody className="divide-y">
@@ -792,18 +792,16 @@ export default function AracFilosuPage({
                   <td className="py-2 px-3">{v.driver_name || '—'}</td>
                   <td className="py-2 px-3 text-right tabular-nums font-semibold">{Number(v.muavin_fee) > 0.009 ? Number(v.muavin_fee).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}</td>
                   <td className="py-2 px-3 text-[11px]">{tags.join(' · ') || 'Atanmadı'}</td>
-                  {canEdit && (
-                    <td className="py-2 px-3 text-right whitespace-nowrap">
-                      <button type="button" className="px-2 py-1 text-blue-700 font-bold" onClick={() => openEdit(v)}>
-                        <Edit2 className="w-3.5 h-3.5 inline mr-1" />Değiştir
+                  <td className="py-2 px-3 text-right whitespace-nowrap">
+                    <button type="button" className="px-2 py-1 text-blue-700 font-bold" onClick={() => openEdit(v)}>
+                      <Edit2 className="w-3.5 h-3.5 inline mr-1" />{canEdit ? 'Değiştir' : 'Gör'}
+                    </button>
+                    {isAdmin && (
+                      <button type="button" disabled={busy} className="px-2 py-1 text-rose-700 font-bold" onClick={() => void remove(v)}>
+                        <Trash2 className="w-3.5 h-3.5 inline mr-1" />Sil
                       </button>
-                      {isAdmin && (
-                        <button type="button" disabled={busy} className="px-2 py-1 text-rose-700 font-bold" onClick={() => void remove(v)}>
-                          <Trash2 className="w-3.5 h-3.5 inline mr-1" />Sil
-                        </button>
-                      )}
-                    </td>
-                  )}
+                    )}
+                  </td>
                 </tr>
               );
             })}
@@ -822,6 +820,7 @@ export default function AracFilosuPage({
               <h4 className="font-bold">{editingId ? 'Plaka künyesi' : 'Yeni plaka'}</h4>
               <button type="button" onClick={() => setOpen(false)}><X className="w-5 h-5 text-slate-400" /></button>
             </div>
+            <fieldset disabled={!canEdit} className="border-0 p-0 m-0 min-w-0 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <label className="font-semibold">İş
                 <select disabled={!isAdmin} value={form.job_code} onChange={e => setForm(applyPrefixDefaults(e.target.value, form.place_code, form))} className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white disabled:bg-slate-50">
@@ -970,9 +969,10 @@ export default function AracFilosuPage({
               />
               <p className="text-[11px] text-slate-500">Sabit ücret. Her ay kiralık mutabakata kopyalanır; künyeden silince durur. Listeden “Muavin olanlar” ile sıralanır.</p>
             </div>
+            </fieldset>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setOpen(false)} className="px-3 py-2 rounded-xl border text-xs font-bold">Vazgeç</button>
-              <button type="button" disabled={busy} onClick={() => void save()} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Kaydet</button>
+              <button type="button" onClick={() => setOpen(false)} className="px-3 py-2 rounded-xl border text-xs font-bold">Kapat</button>
+              {canEdit && <button type="button" disabled={busy} onClick={() => void save()} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Kaydet</button>}
             </div>
           </div>
         </div>
