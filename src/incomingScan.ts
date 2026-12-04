@@ -102,6 +102,53 @@ function sellerTaxNo(raw: string, invoiceNo: string) {
   return fromPage || '';
 }
 
+/** GİB e-belge HTML’indeki karekod yazısı. vkntckn satıcıdır, avkntckn alıcı. */
+function gibQrFields(compact: string) {
+  const grab = (key: string) => {
+    const m = compact.match(new RegExp('"' + key + '"\\s*:\\s*"([^"]*)"', 'i'));
+    return m ? m[1].trim() : '';
+  };
+  const no = grab('no').replace(/\s+/g, '').toUpperCase();
+  const tax = grab('vkntckn').replace(/\D/g, '');
+  const tarih = toIsoDate(grab('tarih'));
+  const senaryo = grab('senaryo').toUpperCase();
+  const net = Number(String(grab('malhizmettoplam')).replace(/\s/g, '').replace(',', '.'));
+  const taxOk = tax.length === 10 || tax.length === 11;
+  if (!no && !taxOk && !tarih) return null;
+  return {
+    no,
+    tax: taxOk ? tax : '',
+    tarih,
+    senaryo,
+    net: Number.isFinite(net) && net > 1 ? roundMoney(net) : 0
+  };
+}
+
+function looksLikePartyName(line: string) {
+  const s = line.replace(/\s+/g, ' ').trim();
+  if (s.length < 5 || s.length > 90) return false;
+  if (BUYER_HINT.test(s)) return false;
+  if (/^(tel|fax|web|e-?posta|vergi|tckn|vkn|mersis|ticaret|sicil|senaryo|fatura|ettn|s[ıi]ra)\b/i.test(s)) return false;
+  if (/\b(tckn|vkn)\s*:/i.test(s)) return false;
+  if (/^\d[\d\s./-]*$/.test(s)) return false;
+  if (/[{\[]/.test(s)) return false;
+  const company = /\b(a\.?\s*ş\.?|ltd|şti|sti|limited|anonim|nakliyat|ticaret)\b/i.test(s);
+  const address = /\b(mah(alle|\.)?|cad(de|\.)?|sok(ak|\.)?|sk\.|bulvar|no\s*:|kap[ıi]\s*no|istanbul|ankara|izmir)\b/i.test(s);
+  if (address && !company) return false;
+  return /[A-Za-zÇĞİÖŞÜçğıöşü]{3,}/.test(s);
+}
+
+/** Etiket yoksa satıcı, SAYIN / e-Arşiv satırından önceki ilk isimdir. */
+function sellerNameFromLines(raw: string) {
+  if (!/say[ıi]n/i.test(raw) || !/e-?\s*ar[sş]iv|e-?\s*fatura|vkntckn/i.test(raw)) return '';
+  const lines = raw.split(/\n+/).map(s => s.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const stop = lines.findIndex(l =>
+    /^say[ıi]n$/i.test(l) || /^e-?\s*ar[sş]iv/i.test(l) || /^e-?\s*fatura/i.test(l) || l.includes('{')
+  );
+  const head = stop > 0 ? lines.slice(0, stop) : lines.slice(0, 12);
+  return head.find(looksLikePartyName) || '';
+}
+
 /** Fotoğraf okuma GIB numarasını böler: "GİB 2026 000000013". */
 function gibInvoiceNo(compact: string) {
   const m = compact.match(/G\s*[İI1l|]\s*B(?:[\s.:_-]*\d){10,}/i);
@@ -128,7 +175,7 @@ export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanD
     if (any) issueDate = toIsoDate(any[1]);
   }
 
-  const taxNo = sellerTaxNo(raw, invoiceNo);
+  let taxNo = sellerTaxNo(raw, invoiceNo);
 
   let contractorName = '';
   const satici = raw.match(/(?:sat[ıi]c[ıi]|d[üu]zenleyen|g[öo]nderen)\s*[:\n]?\s*([A-ZÇĞİÖŞÜa-zçğıöşü0-9 .,'’\-/]{5,80})/i);
@@ -137,6 +184,12 @@ export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanD
     const unvan = raw.match(/unvan[ıi]?\s*[:\n]\s*([A-ZÇĞİÖŞÜa-zçğıöşü0-9 .,'’\-/]{5,80})/i);
     if (unvan && !BUYER_HINT.test(unvan[1])) contractorName = unvan[1].trim();
   }
+  if (!contractorName) contractorName = sellerNameFromLines(raw);
+
+  const qr = gibQrFields(compact);
+  if (qr?.no) invoiceNo = qr.no;
+  if (qr?.tarih) issueDate = qr.tarih;
+  if (qr?.tax) taxNo = qr.tax;
 
   const net = moneyNear(raw, [
     /mal\s*hizmet\s*toplam/,
@@ -152,10 +205,12 @@ export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanD
     /vergiler\s*dahil/
   ]);
   let netOut = net;
-  if (netOut < 0.01 && gross > 0.01) netOut = roundMoney(gross / 1.16);
+  if (qr && qr.net > 0.01) netOut = qr.net;
+  else if (netOut < 0.01 && gross > 0.01) netOut = roundMoney(gross / 1.16);
 
   let sendKind: SendKind = 'E-ARŞİV';
-  if (isEFaturaKind(compact) && !/e[\s-]*ar[sş]iv/i.test(compact)) sendKind = 'E-FATURA';
+  if (qr?.senaryo) sendKind = /EARSIV/.test(qr.senaryo) ? 'E-ARŞİV' : 'E-FATURA';
+  else if (isEFaturaKind(compact) && !/e[\s-]*ar[sş]iv/i.test(compact)) sendKind = 'E-FATURA';
   else if (/e[\s-]*fatura/i.test(compact) && !/e[\s-]*ar[sş]iv/i.test(compact)) sendKind = 'E-FATURA';
   else if (invoiceNo && !invoiceNo.startsWith('GIB')) sendKind = 'E-FATURA';
 
@@ -174,12 +229,22 @@ export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanD
 
 export function parseHtmlInvoice(html: string) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const text = flatten(doc.body?.innerText || doc.documentElement?.textContent || html);
+  doc.querySelectorAll('script, style').forEach(el => el.remove());
+  const text = flatten(doc.body?.innerText || doc.body?.textContent || html);
   const draft = parseInvoiceText(text, 'html');
   if (!draft.contractorName) {
-    const tds = [...doc.querySelectorAll('td, th, div, span')].map(el => flatten(el.textContent || ''));
-    const ix = tds.findIndex(t => /^sat[ıi]c[ıi]$/i.test(t) || /^unvan/i.test(t));
-    if (ix >= 0 && tds[ix + 1] && !BUYER_HINT.test(tds[ix + 1])) draft.contractorName = tds[ix + 1];
+    const cells = [...doc.querySelectorAll('td, th')]
+      .filter(el => !el.querySelector('td, th'))
+      .map(el => flatten(el.textContent || ''))
+      .filter(Boolean);
+    const stop = cells.findIndex(t => /^say[ıi]n$/i.test(t) || /e-?\s*ar[sş]iv|e-?\s*fatura/i.test(t));
+    const head = stop > 0 ? cells.slice(0, stop) : cells.slice(0, 8);
+    const name = head.find(looksLikePartyName);
+    if (name) {
+      draft.contractorName = name;
+      const counted = draft.note.match(/^(\d+) alan/);
+      if (counted) draft.note = draft.note.replace(/^\d+/, String(Number(counted[1]) + 1));
+    }
   }
   return draft;
 }

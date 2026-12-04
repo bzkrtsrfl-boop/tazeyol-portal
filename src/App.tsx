@@ -3656,7 +3656,9 @@ export default function App() {
     'subcontractor_invoice',
     'opening_balance'
   ]);
-  const movementDate = (inv: any) => sanitizeDate(inv.issue_date);
+  const cashIssueDate = (inv: any) => sanitizeDate(inv?.issue_date);
+  /** Kasa çıkışı paranın çıktığı gündür. Formda bu gün ödeme tarihi (due_date). Fatura günü durur. */
+  const cashPayDate = (inv: any) => sanitizeDate(inv?.due_date) || cashIssueDate(inv);
   const isCashOutRow = (i: any) =>
     i.status === 'paid' &&
     !skipCashOut.has(String(i.category || '')) &&
@@ -3665,8 +3667,8 @@ export default function App() {
     !/\[AVANS MAHSUP/i.test(String(i.invoice_no || ''));
   const cashStartDate = CASH_BOOK_START;
   const cashSnapDate = cashStartDate;
-  const inCashBook = (inv: any) => {
-    const d = movementDate(inv);
+  const inCashBook = (inv: any, date?: string) => {
+    const d = date || cashIssueDate(inv);
     return !!d && d >= cashStartDate;
   };
 
@@ -3757,7 +3759,7 @@ export default function App() {
     }
     return rows;
   })();
-  const cashOutCandidates = (dbInvoices || []).filter((i: any) => isCashOutRow(i) && inCashBook(i));
+  const cashOutCandidates = (dbInvoices || []).filter((i: any) => isCashOutRow(i) && inCashBook(i, cashPayDate(i)));
   const cashOutRows = [
     ...cashOutCandidates.filter((i: any) => i.category !== 'subcontractor_paid_outflow'),
     ...pickUniqueContractorOutflows(cashOutCandidates.filter((i: any) => i.category === 'subcontractor_paid_outflow'))
@@ -3778,7 +3780,7 @@ export default function App() {
   const totalCollectedCash = cashInRows
     .filter((i: any) => isDateInRange(i.issue_date))
     .reduce((sum, i) => sum + cleanNumber(i.total_amount), 0);
-  const periodExpenseRows = cashOutRows.filter((i: any) => isDateInRange(i.issue_date));
+  const periodExpenseRows = cashOutRows.filter((i: any) => isDateInRange(cashPayDate(i)));
   const totalPeriodPaidExpenses = periodExpenseRows.reduce((sum, i) => sum + cleanNumber(i.total_amount), 0);
   const periodIncomeRows = cashInRows.filter((i: any) => isDateInRange(i.issue_date));
 
@@ -3809,8 +3811,8 @@ export default function App() {
       kind: 'live' | 'ghost' | 'open';
     };
     const txs: CashLine[] = [];
-    const pushInv = (inv: any, inflow: number, outflow: number) => {
-      const date = sanitizeDate(inv.issue_date);
+    const pushInv = (inv: any, inflow: number, outflow: number, bookDate?: string) => {
+      const date = sanitizeDate(bookDate || inv.issue_date);
       if (!date) return;
       const cat = String(inv.category || '');
       const amt = inflow || outflow;
@@ -3826,8 +3828,8 @@ export default function App() {
       }
       txs.push({ id: inv.id, date, label, title, inflow, outflow, bank, kind: 'live' });
     };
-    cashInRows.forEach((inv: any) => pushInv(inv, cleanNumber(inv.total_amount), 0));
-    cashOutRows.forEach((inv: any) => pushInv(inv, 0, cleanNumber(inv.total_amount)));
+    cashInRows.forEach((inv: any) => pushInv(inv, cleanNumber(inv.total_amount), 0, cashIssueDate(inv)));
+    cashOutRows.forEach((inv: any) => pushInv(inv, 0, cleanNumber(inv.total_amount), cashPayDate(inv)));
 
     const live = txs.filter(t => t.kind === 'live' && t.date >= cashStartDate);
     let startBal = cashBookOpening;
@@ -7022,11 +7024,41 @@ export default function App() {
 
   // PERSONEL İŞLEMİ SİLME
   const handleDeleteEmployeeTransaction = async (txId: number | string) => {
-    if (!window.confirm('Bu kaydı silmek istediğinize emin misiniz? Bordro tutarları otomatik yeniden hesaplanacaktır.')) return;
+    const tx = (dbEmployeeTransactions || []).find((t: any) => String(t.id) === String(txId));
+    const isAdvance = tx && (tx.type === 'advance' || tx.type === 'installment_advance');
+    if (!window.confirm(isAdvance
+      ? 'Bu avans silinsin mi? Personel defterinden ve kasadaki çıkışından birlikte kalkar.'
+      : 'Bu kaydı silmek istediğinize emin misiniz? Bordro tutarları otomatik yeniden hesaplanacaktır.'
+    )) return;
     try {
+      let cashMiss = false;
+      if (isAdvance) {
+        const emp = (dbEmployees || []).find((e: any) => String(e.id) === String(tx.employee_id));
+        const empName = String(emp?.full_name || '').trim().toLocaleLowerCase('tr-TR');
+        const title = String(tx.title || '').trim();
+        const amt = cleanNumber(tx.total_amount);
+        const day = sanitizeDate(tx.transaction_date || tx.created_at);
+        const hit = (dbInvoices || []).find((inv: any) => {
+          if (String(inv.category || '') !== 'employee_advance_paid') return false;
+          const no = String(inv.invoice_no || '');
+          if (!/PERSONEL AVANS/i.test(no)) return false;
+          const low = no.toLocaleLowerCase('tr-TR');
+          if (empName && !low.includes(empName)) return false;
+          if (title && !no.includes(title)) return false;
+          if (!amountsClose(cleanNumber(inv.total_amount), amt, 0.05)) return false;
+          const d = sanitizeDate(inv.issue_date);
+          return !day || !d || d === day;
+        });
+        if (!hit?.id) cashMiss = true;
+        else {
+          const { error: invErr } = await supabase.from('invoices').delete().eq('id', hit.id);
+          if (invErr) throw invErr;
+        }
+      }
       const { error } = await supabase.from('employee_transactions').delete().eq('id', txId);
       if (error) throw error;
       await loadPortalData();
+      if (cashMiss) alert('Personel kaydı silindi. Kasada aynı tutarda avans çıkışı bulunamadı. Kasa listesinden kontrol edin.');
     } catch (err: any) {
       alert('Kayıt silinemedi: ' + err.message);
     }
@@ -10709,8 +10741,8 @@ export default function App() {
             amount: cleanNumber(inv.total_amount)
           })), incomeInSort, cashLineGetters);
           const outLines = sortByColumn(giderKalemKayitlar.map((inv: any) => ({
-            date: formatDateTR(inv.issue_date),
-            sortDate: sanitizeDate(inv.issue_date) || '',
+            date: formatDateTR(cashPayDate(inv)),
+            sortDate: cashPayDate(inv) || '',
             title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
             amount: cleanNumber(inv.total_amount),
             category: String(inv.category || '')
@@ -10733,7 +10765,7 @@ export default function App() {
             .filter((inv: any) => incomeReportGiderKey(inv) === cat)
             .map((inv: any) => ({
               id: inv.id,
-              date: formatDateTR(inv.issue_date),
+              date: formatDateTR(cashPayDate(inv)),
               title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
               amount: cleanNumber(inv.total_amount),
               kart: isExpensePaidByCard(inv),
@@ -10789,7 +10821,7 @@ export default function App() {
                 <div>
                 <h3 className="font-bold text-lg text-slate-900">Gelir Gider · kasa</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Üst tarihteki kasa hareketleri. Ana sayfa nakit şeridi ile aynı. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
+                  Üst tarihteki kasa hareketleri. Ana sayfa nakit şeridi ile aynı. Çıkış, paranın çıktığı gündür. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
                 </p>
                 </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -12346,7 +12378,7 @@ export default function App() {
               </div>
               {(expenseFormData.status === 'paid' || expenseFormData.category === 'traffic_fines') && (
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Ödeme tarihi</label>
+                <label className="block font-semibold text-slate-700 mb-1">{expenseFormData.status === 'unpaid' && expenseFormData.category === 'traffic_fines' ? 'Ceza vadesi' : 'Ödeme tarihi'}</label>
                 <input
                   type="date"
                   value={expenseFormData.dueDate || expenseFormData.issueDate}
@@ -12354,9 +12386,11 @@ export default function App() {
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                 />
                 <p className="text-[10px] text-slate-400 mt-1">
-                  {expenseFormData.status === 'unpaid'
+                  {expenseFormData.status === 'unpaid' && expenseFormData.category === 'traffic_fines'
+                    ? 'Vade günü. Ödendi deyince ödeme günü bugüne alınır; para başka gün çıktıysa değiştirip kaydedin.'
+                    : expenseFormData.status === 'unpaid'
                     ? 'Ödenecekken fatura tarihi ile aynı tutulur. Ödeyince buraya ödeme günü yazılır.'
-                    : 'Ödendiğinde not edilen gün. Fatura tarihi değişmez.'}
+                    : 'Paranın çıktığı gün. Fatura tarihi değişmez. Kasa bu güne yazar.'}
                 </p>
               </div>
               )}
@@ -12374,11 +12408,10 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       const todayStr = new Date().toISOString().split('T')[0];
-                      const sameAsInvoice = !expenseFormData.dueDate || expenseFormData.dueDate === expenseFormData.issueDate;
                       setExpenseFormData({
                         ...expenseFormData,
                         status: 'paid',
-                        dueDate: expenseFormData.status === 'unpaid' && sameAsInvoice ? todayStr : (expenseFormData.dueDate || todayStr)
+                        dueDate: expenseFormData.status === 'unpaid' ? todayStr : (expenseFormData.dueDate || todayStr)
                       });
                     }}
                     className={`p-2 rounded-lg border text-center transition ${expenseFormData.status === 'paid' ? 'bg-emerald-50 border-emerald-500 text-emerald-700 font-bold' : 'bg-white border-slate-200'}`}
@@ -12794,7 +12827,7 @@ export default function App() {
             <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="font-bold text-slate-900 text-lg">Kasa / banka hareketleri</h3>
-                <p className="text-xs text-slate-500 mt-0.5">{formatDateTR(cashStartDate)} açılış {cashBookOpening.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺. Tahsilat girer, ödeme çıkar.</p>
+                <p className="text-xs text-slate-500 mt-0.5">{formatDateTR(cashStartDate)} açılış {cashBookOpening.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺. Tahsilat girer. Ödeme, paranın çıktığı günde çıkar; fatura tarihi yerinde kalır.</p>
               </div>
               <div className="flex items-center gap-2">
                 <label className="text-[11px] font-semibold text-slate-500">Başlangıç
