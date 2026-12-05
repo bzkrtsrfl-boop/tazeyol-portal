@@ -94,6 +94,7 @@ type Props = {
   plates: any[];
   plateRentals?: any[];
   fleetVehicles?: any[];
+  visitUnits?: Record<string, number>;
   canEdit: boolean;
   cleanNumber: (v: any) => number;
   onReload: () => Promise<void> | void;
@@ -108,6 +109,7 @@ export default function GelenFaturalarPage({
   plates,
   plateRentals = [],
   fleetVehicles = [],
+  visitUnits,
   canEdit,
   cleanNumber,
   onReload
@@ -162,8 +164,8 @@ export default function GelenFaturalarPage({
   }, [displayName, selectedCard]);
 
   const expected = useMemo(
-    () => expectedHakedisForName(expectedNames, ym, rentals, trips, plates, plateRentals, fleetVehicles),
-    [expectedNames, ym, rentals, trips, plates, plateRentals, fleetVehicles]
+    () => expectedHakedisForName(expectedNames, ym, rentals, trips, plates, plateRentals, fleetVehicles, visitUnits),
+    [expectedNames, ym, rentals, trips, plates, plateRentals, fleetVehicles, visitUnits]
   );
 
   const filoOtherMonths = useMemo(() => {
@@ -174,12 +176,12 @@ export default function GelenFaturalarPage({
       .sort((a, b) => b.localeCompare(a));
     const out: { ym: string; amount: number }[] = [];
     months.forEach(m => {
-      const exp = expectedHakedisForName(expectedNames, m, [], trips, plates, plateRentals, fleetVehicles);
+      const exp = expectedHakedisForName(expectedNames, m, [], trips, plates, plateRentals, fleetVehicles, visitUnits);
       const sum = exp.lines.find(l => l.key === 'filo')?.amount || 0;
       if (sum > 0.009) out.push({ ym: m, amount: sum });
     });
     return out.slice(0, 2);
-  }, [expected.lines, expectedNames, ym, trips, plates, plateRentals, fleetVehicles]);
+  }, [expected.lines, expectedNames, ym, trips, plates, plateRentals, fleetVehicles, visitUnits]);
 
   const sendMemory = useMemo(
     () => rememberedSendKind(displayName, form.contractorId, selectedCard, rows, invoices),
@@ -244,7 +246,7 @@ export default function GelenFaturalarPage({
         const who = keep
           ? [keep.name, keep.company_name].map((s: any) => String(s || '').trim()).filter(Boolean)
           : (draft.contractorName || '');
-        const exp = expectedHakedisForName(who, ym, rentals, trips, plates, plateRentals, fleetVehicles);
+        const exp = expectedHakedisForName(who, ym, rentals, trips, plates, plateRentals, fleetVehicles, visitUnits);
         const scannedGross = grossFromNet(cleanNumber(draft.netAmount));
         const hits = matchExpectedLines(scannedGross, exp);
         let matchNote = '';
@@ -537,8 +539,8 @@ export default function GelenFaturalarPage({
 
   const pendingSum = pending.reduce((s: number, r: any) => s + Number(r.gross_amount || 0), 0);
   const invoiceGapReport = useMemo(
-    () => missingInvoiceGaps(ym, rentals, trips, plates, plateRentals, rows, fleetVehicles),
-    [ym, rentals, trips, plates, plateRentals, rows, fleetVehicles]
+    () => missingInvoiceGaps(ym, rentals, trips, plates, plateRentals, rows, fleetVehicles, visitUnits),
+    [ym, rentals, trips, plates, plateRentals, rows, fleetVehicles, visitUnits]
   );
   const invoiceGaps = invoiceGapReport.groups;
 

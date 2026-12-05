@@ -560,6 +560,76 @@ async function htmlNodeToPdfBlob(
   return doc.output('blob');
 }
 
+function contractorMutabakatPdfMarkup(opts: {
+  name: string;
+  taxNo: string;
+  iban: string;
+  balance: number;
+  rows: { date?: string; type?: string; desc?: string; debit?: number; credit?: number; balance?: number }[];
+}) {
+  const co = COMPANY_IDENTITY;
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const cell = 'padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;vertical-align:top';
+  const trDate = (d: any) => {
+    const m = String(d || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : '—';
+  };
+  const body = (opts.rows || []).map((tx, i) => {
+    const bg = i % 2 === 0 ? '#ffffff' : '#f8fafc';
+    const bal = Number(tx.balance) || 0;
+    const debit = Number(tx.debit) || 0;
+    const credit = Number(tx.credit) || 0;
+    return `<tr style="background:${bg}">
+      <td style="${cell};white-space:nowrap;color:#475569">${escHtml(trDate(tx.date))}</td>
+      <td style="${cell};font-weight:700;color:#0f172a">${escHtml(tx.type || '')}</td>
+      <td style="${cell};color:#334155">${escHtml(tx.desc || '')}</td>
+      <td style="${cell};text-align:right;font-weight:700">${debit ? escHtml(formatMoneyTR(debit)) : '—'}</td>
+      <td style="${cell};text-align:right;font-weight:700;color:#b45309">${credit ? escHtml(formatMoneyTR(credit)) : '—'}</td>
+      <td style="${cell};text-align:right;font-weight:800;color:${bal >= 0 ? '#0f2744' : '#be123c'}">${escHtml(formatMoneyTR(bal))}</td>
+    </tr>`;
+  }).join('');
+  const printed = new Date().toLocaleDateString('tr-TR');
+  return `
+  <div style="width:1122px;padding:28px 32px 24px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:3px solid #009fe3;padding-bottom:12px">
+      <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:42px;max-width:200px;object-fit:contain" />
+      <div style="text-align:right">
+        <div style="font-size:11px;font-weight:800;letter-spacing:1.4px;color:#009fe3">CARİ MUTABAKAT</div>
+        <div style="font-size:10px;color:#64748b;margin-top:2px">${escHtml(co.tagline)}</div>
+      </div>
+      <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:42px;max-width:180px;object-fit:contain" />
+    </div>
+    <div style="margin-top:14px;display:flex;justify-content:space-between;gap:16px;align-items:flex-end">
+      <div>
+        <div style="font-size:20px;font-weight:900">${escHtml(opts.name || '—')}</div>
+        <div style="font-size:12px;color:#475569;margin-top:4px">Vergi no: ${escHtml(opts.taxNo || '—')} · IBAN: ${escHtml(opts.iban || '—')}</div>
+        <div style="font-size:11px;color:#64748b;margin-top:4px">Döküm tarihi: ${escHtml(printed)}</div>
+      </div>
+      <div style="background:#0f2744;color:#fff;border-radius:10px;padding:10px 16px;text-align:right;min-width:180px">
+        <div style="font-size:9px;letter-spacing:1px;font-weight:800;opacity:.75">GÜNCEL BAKİYE</div>
+        <div style="font-size:20px;font-weight:900;margin-top:2px">${escHtml(formatMoneyTR(opts.balance))}</div>
+      </div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;margin-top:14px">
+      <thead>
+        <tr style="background:#f1f5f9">
+          <th style="text-align:left;padding:8px;font-size:10px;color:#64748b">TARİH</th>
+          <th style="text-align:left;padding:8px;font-size:10px;color:#64748b">İŞLEM</th>
+          <th style="text-align:left;padding:8px;font-size:10px;color:#64748b">AÇIKLAMA</th>
+          <th style="text-align:right;padding:8px;font-size:10px;color:#64748b">BORÇ</th>
+          <th style="text-align:right;padding:8px;font-size:10px;color:#64748b">ALACAK</th>
+          <th style="text-align:right;padding:8px;font-size:10px;color:#64748b">BAKİYE</th>
+        </tr>
+      </thead>
+      <tbody>${body || `<tr><td colspan="6" style="padding:16px;font-size:12px;color:#94a3b8">Kayıt yok.</td></tr>`}</tbody>
+    </table>
+    <div style="margin-top:12px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;color:#64748b;display:flex;justify-content:space-between;gap:12px">
+      <div><span style="font-weight:800;color:#0f2744">${escHtml(co.legalName)}</span> · ${escHtml(co.phone)}</div>
+      <div>Artı bakiye taşerona borçtur. Eksi bakiye avans veya fazla ödemedir.</div>
+    </div>
+  </div>`;
+}
+
 async function buildRentalFisPdf(row: any) {
   const withTotals = row?.totals ? row : { ...row, totals: rentalSettlementTotals(row) };
   return htmlNodeToPdfBlob(rentalFisMarkup(withTotals), 'portrait', true);
@@ -1553,7 +1623,7 @@ export default function App() {
             work_days: workDays,
             stop_count: stopCount,
             visit_prime: visitImported || visitAuto,
-            extra_work: parseLocaleNumber(excelColExact(row, ['ek/is', 'ek is', 'ek is / diger'])),
+            extra_work: parseLocaleNumber(excelColFuzzy(row, ['ek is', 'eksik is', 'eksiklik', 'ilave'])),
             muavin_fee: muavinExcel > 0.009 ? muavinExcel : (muavinByPlate.get(rentalPlateKey(plate)) || 0),
             hgs: meta.hasHgs ? parseLocaleNumber(excelColExact(row, ['hgs'])) : 0,
             fuel_charge: parseLocaleNumber(excelColFuzzy(row, ['yakit kesintisi'])),
@@ -1567,18 +1637,54 @@ export default function App() {
         alert('Plaka + fatura kesen satırı okunamadı.\n' + debug.join('\n'));
         return;
       }
-      let { error } = await supabase.from('rental_settlements').insert(allRows);
-      if (error && /work_group|status/i.test(error.message || '')) {
-        const slim = allRows.map(({ work_group: _g, status: _s, ...rest }) => rest);
-        ({ error } = await supabase.from('rental_settlements').insert(slim));
+      const existingByKey = new Map<string, any>();
+      (dbRentalSettlements || []).forEach((r: any) => {
+        const key = `${String(r.year_month || '').slice(0, 7)}|${String(rentalRowGroup(r) || 'magazalar')}|${rentalPlateKey(r.plate)}`;
+        const prev = existingByKey.get(key);
+        const newer = (Date.parse(String(r?.updated_at || r?.created_at || '')) || 0) >= (Date.parse(String(prev?.updated_at || prev?.created_at || '')) || 0);
+        if (!prev || newer) existingByKey.set(key, r);
+      });
+      const toInsert: any[] = [];
+      let updated = 0;
+      let error: any = null;
+      for (const row of allRows) {
+        const key = `${String(row.year_month || '').slice(0, 7)}|${String(rentalRowGroup(row) || 'magazalar')}|${rentalPlateKey(row.plate)}`;
+        const prev = existingByKey.get(key);
+        if (!prev?.id) {
+          toInsert.push(row);
+          existingByKey.set(key, row);
+          continue;
+        }
+        const patch = { ...row, status: prev.status || row.status };
+        if (!(Number(patch.extra_work) > 0.009) && Number(prev.extra_work) > 0.009) patch.extra_work = prev.extra_work;
+        let res = await supabase.from('rental_settlements').update(patch).eq('id', prev.id);
+        if (res.error && /work_group|status/i.test(res.error.message || '')) {
+          const { work_group: _g, status: _s, ...rest } = patch;
+          res = await supabase.from('rental_settlements').update(rest).eq('id', prev.id);
+        }
+        if (res.error && /muavin_fee/i.test(res.error.message || '')) {
+          const { muavin_fee: _m, ...rest } = patch;
+          res = await supabase.from('rental_settlements').update(rest).eq('id', prev.id);
+        }
+        if (res.error) { error = res.error; break; }
+        existingByKey.set(key, { ...prev, ...patch });
+        updated += 1;
       }
-      if (error && /muavin_fee/i.test(error.message || '')) {
-        const slim = allRows.map(({ muavin_fee: _m, ...rest }) => rest);
-        ({ error } = await supabase.from('rental_settlements').insert(slim));
-        if (!error) alert('Satırlar yüklendi ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
+      if (!error && toInsert.length) {
+        let res = await supabase.from('rental_settlements').insert(toInsert);
+        if (res.error && /work_group|status/i.test(res.error.message || '')) {
+          const slim = toInsert.map(({ work_group: _g, status: _s, ...rest }) => rest);
+          res = await supabase.from('rental_settlements').insert(slim);
+        }
+        if (res.error && /muavin_fee/i.test(res.error.message || '')) {
+          const slim = toInsert.map(({ muavin_fee: _m, ...rest }) => rest);
+          res = await supabase.from('rental_settlements').insert(slim);
+          if (!res.error) alert('Satırlar yüklendi ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
+        }
+        error = res.error;
       }
       if (error) throw error;
-      alert(`${allRows.length} mutabakat satırı yüklendi (${files.length} dosya). Fatura ve cariye yazılmadı.`);
+      alert(`${updated} satır güncellendi, ${toInsert.length} yeni satır eklendi (${files.length} dosya). Aynı plaka ve ay yeniden yazılır; ilk fişin üstüne ikinci satır açılmaz. Fatura ve cariye yazılmadı.`);
       loadPortalData();
     } catch (err: any) {
       alert('Mutabakat Excel hatası: ' + (err.message || 'Önce setup_rental_settlements.sql çalıştırın.'));
@@ -1629,16 +1735,16 @@ export default function App() {
     });
   };
 
-  const handleSaveRentalEntry = async () => {
-    if (!rentalEditRow) return;
-    if (!canEditMod('rental_settlements')) return;
+  const handleSaveRentalEntry = async (opts?: { status?: string }) => {
+    if (!rentalEditRow) return false;
+    if (!canEditMod('rental_settlements')) return false;
     if (rentalRowLockedForUser(rentalEditRow, currentUserRole)) {
       alert(isAdmin
         ? `Bu ay kilitli. Yönetici düzeltmesi ${yearMonthTrLabel(rentalAdminGraceUntilMonth(rentalEditRow.year_month))} sonuna kadardı.`
         : currentUserRole === 'reporter'
           ? 'Rapor kullanıcısı işlem yapamaz; yalnız görüntüleme.'
           : 'Yönetici onayından sonra bu satır kilitlidir.');
-      return;
+      return false;
     }
     const meta = rentalGroupMeta(rentalRowGroup(rentalEditRow));
     const stopCount = parseLocaleNumber(rentalSettlementForm.stop_count);
@@ -1655,7 +1761,7 @@ export default function App() {
       muavin_fee: isAdmin ? parseLocaleNumber(rentalSettlementForm.muavin_fee) : undefined,
       hgs: meta.hasHgs ? parseLocaleNumber(rentalSettlementForm.hgs) : 0,
       fuel_charge: isAdmin ? parseLocaleNumber(rentalSettlementForm.fuel_charge) : undefined,
-      status: rentalEditRow.status === 'approved' ? 'approved' : (rentalEditRow.status === 'draft' ? 'submitted' : rentalEditRow.status)
+      status: opts?.status || (rentalEditRow.status === 'approved' ? 'approved' : (rentalEditRow.status === 'draft' ? 'submitted' : rentalEditRow.status))
     };
     Object.keys(payload).forEach(k => payload[k] === undefined && delete payload[k]);
     let { error } = await supabase.from('rental_settlements').update(payload).eq('id', rentalEditRow.id);
@@ -1667,9 +1773,10 @@ export default function App() {
     }
     if (error) {
       alert('Kaydedilemedi: ' + error.message);
-      return;
+      return false;
     }
     setDbRentalSettlements(prev => prev.map((r: any) => r.id === rentalEditRow.id ? { ...r, ...payload } : r));
+    setRentalEditRow((prev: any) => prev && prev.id === rentalEditRow.id ? { ...prev, ...payload } : prev);
     const unit = payload.fuel_unit_price;
     const prevUnit = Number(rentalEditRow.fuel_unit_price) || 0;
     const unitChanged = unit != null && Math.abs(Number(unit) - prevUnit) > 0.009;
@@ -1702,7 +1809,8 @@ export default function App() {
         }
       }
     }
-    setRentalEditRow(null);
+    if (!opts?.keepOpen) setRentalEditRow(null);
+    return true;
   };
 
   const handleImportPlateRentals = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1899,6 +2007,7 @@ export default function App() {
   const [profitSort, setProfitSort] = useState<ColumnSort>({ field: 'plate', dir: 'asc' });
   const [profitPdfBusy, setProfitPdfBusy] = useState(false);
   const [incomePdfBusy, setIncomePdfBusy] = useState(false);
+  const [subMutabakatPdfBusy, setSubMutabakatPdfBusy] = useState(false);
   const [monthlyInputRows, setMonthlyInputRows] = useState<any[]>([]);
 
   // 3. VERİTABANI STATE'LERİ
@@ -7536,11 +7645,12 @@ export default function App() {
       return;
     }
     if (!window.confirm(`${rentalGroupLabel} · ${rentalSettlementMonth}\n${openRows.length} araç onaylanıp kilitlenecek. Saha göndermese de olur. Sonra mutabakat indirilebilir.`)) return;
+    let selectedPayload: any = null;
     if (rentalEditRow && rentalEditRow.status !== 'approved') {
       const meta = rentalGroupMeta(rentalRowGroup(rentalEditRow));
       const stopCount = parseLocaleNumber(rentalSettlementForm.stop_count);
       const visitOverride = parseLocaleNumber(rentalSettlementForm.visit_prime);
-      const selectedPayload: any = {
+      selectedPayload = {
         rent_amount: parseLocaleNumber(rentalSettlementForm.rent_amount),
         fuel_rate: parseLocaleNumber(rentalSettlementForm.fuel_rate),
         fuel_unit_price: parseLocaleNumber(rentalSettlementForm.fuel_unit_price),
@@ -7566,8 +7676,15 @@ export default function App() {
       alert('Toplu onay yazılamadı: ' + error.message);
       return;
     }
-    setDbRentalSettlements(prev => prev.map((r: any) => ids.includes(r.id) ? { ...r, status: 'approved' } : r));
-    if (rentalEditRow && ids.includes(rentalEditRow.id)) setRentalEditRow((prev: any) => prev ? { ...prev, status: 'approved' } : prev);
+    const approvedPayload = rentalEditRow && rentalEditRow.status !== 'approved' ? selectedPayload : null;
+    setDbRentalSettlements(prev => prev.map((r: any) => {
+      if (approvedPayload && rentalEditRow && r.id === rentalEditRow.id) return { ...r, ...approvedPayload };
+      if (ids.includes(r.id)) return { ...r, status: 'approved' };
+      return r;
+    }));
+    if (rentalEditRow && ids.includes(rentalEditRow.id)) {
+      setRentalEditRow((prev: any) => prev ? { ...prev, ...(approvedPayload || {}), status: 'approved' } : prev);
+    }
     alert(`${openRows.length} araç onaylandı ve kilitlendi.`);
   };
 
@@ -9206,6 +9323,7 @@ export default function App() {
             plates={dbTripPlates}
             plateRentals={dbPlateRentals}
             fleetVehicles={dbAracVehicles}
+            visitUnits={rentalVisitUnits}
             canEdit={canEditMod('incoming_invoices')}
             cleanNumber={cleanNumber}
             onReload={loadPortalData}
@@ -13752,9 +13870,9 @@ export default function App() {
                       </div>
                     )}
                     <div className="flex flex-wrap gap-2">
-                      {!locked && <button type="button" onClick={handleSaveRentalEntry} className="flex-1 py-2 rounded-lg bg-[#009fe3] text-white text-sm font-bold">{approved ? 'Düzeltmeyi kaydet' : 'Kaydet ve onaya gönder'}</button>}
+                      {!locked && <button type="button" onClick={() => { handleSaveRentalEntry(); }} className="flex-1 py-2 rounded-lg bg-[#009fe3] text-white text-sm font-bold">{approved ? 'Düzeltmeyi kaydet' : 'Kaydet ve onaya gönder'}</button>}
                       {isAdmin && rentalEditRow.status === 'submitted' && (
-                        <button type="button" onClick={() => { handlePatchRentalField(rentalEditRow.id, 'status', 'approved'); }} className="px-3 py-2 rounded-lg bg-emerald-700 text-white text-sm font-bold">Onayla ve kilitle</button>
+                        <button type="button" onClick={() => { handleSaveRentalEntry({ status: 'approved' }); }} className="px-3 py-2 rounded-lg bg-emerald-700 text-white text-sm font-bold">Onayla ve kilitle</button>
                       )}
                       {isAdmin && !locked && (
                         <button
@@ -13768,7 +13886,27 @@ export default function App() {
                       {isAdmin && !locked && (
                         <button type="button" onClick={() => handleDeleteRentalSettlement(rentalEditRow.id)} className="px-3 py-2 rounded-lg border border-rose-200 text-rose-700 text-xs font-bold">Bu aydan çıkar</button>
                       )}
-                      <button type="button" onClick={() => setRentalReportRow({ ...rentalEditRow, totals: live })} className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold">Fiş</button>
+                      <button type="button" onClick={async () => {
+                        if (!locked) {
+                          const ok = await handleSaveRentalEntry({ keepOpen: true });
+                          if (!ok) return;
+                        }
+                        setRentalReportRow({
+                          ...rentalEditRow,
+                          rent_amount: parseLocaleNumber(rentalSettlementForm.rent_amount || rentalEditRow.rent_amount),
+                          fuel_rate: parseLocaleNumber(rentalSettlementForm.fuel_rate || rentalEditRow.fuel_rate),
+                          fuel_unit_price: parseLocaleNumber(rentalSettlementForm.fuel_unit_price),
+                          total_km: parseLocaleNumber(rentalSettlementForm.total_km),
+                          work_days: parseLocaleNumber(rentalSettlementForm.work_days),
+                          stop_count: stopCount,
+                          visit_prime: isAdmin ? (parseLocaleNumber(rentalSettlementForm.visit_prime) || stopCount * unit) : stopCount * unit,
+                          extra_work: parseLocaleNumber(rentalSettlementForm.extra_work),
+                          muavin_fee: parseLocaleNumber(rentalSettlementForm.muavin_fee),
+                          hgs: parseLocaleNumber(rentalSettlementForm.hgs),
+                          fuel_charge: parseLocaleNumber(rentalSettlementForm.fuel_charge),
+                          totals: live
+                        });
+                      }} className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold">Fiş</button>
                     </div>
                   </div>
                 )}
@@ -14196,6 +14334,37 @@ export default function App() {
               }}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm">
               📥 Mutabakat Raporunu İndir (Excel)
+            </button>
+            <button
+              type="button"
+              disabled={subMutabakatPdfBusy}
+              onClick={() => {
+                const subName = selectedSubcontractorForDetail.company_name || selectedSubcontractorForDetail.name || '';
+                const taxNo = selectedSubcontractorForDetail.tax_no || selectedSubcontractorForDetail.computedTax || '';
+                const ibanVal = selectedSubcontractorForDetail.iban || '';
+                const ledger = selectedSubcontractorLedger;
+                const balance = ledger.length ? Number(ledger[ledger.length - 1].balance) || 0 : 0;
+                setSubMutabakatPdfBusy(true);
+                void (async () => {
+                  try {
+                    const blob = await htmlNodeToPdfBlob(contractorMutabakatPdfMarkup({
+                      name: subName,
+                      taxNo,
+                      iban: ibanVal,
+                      balance,
+                      rows: ledger
+                    }), 'landscape');
+                    const safe = String(subName || 'cari').replace(/[\\/:*?"<>|]+/g, '').trim() || 'cari';
+                    downloadBlob(blob, `${safe}_cari_mutabakat.pdf`);
+                  } catch (err: any) {
+                    alert('PDF hazırlanamadı: ' + (err?.message || 'tekrar deneyin'));
+                  } finally {
+                    setSubMutabakatPdfBusy(false);
+                  }
+                })();
+              }}
+              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition disabled:opacity-50">
+              {subMutabakatPdfBusy ? 'PDF hazırlanıyor…' : 'PDF'}
             </button>
             <button onClick={() => setSelectedSubcontractorForDetail(null)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-bold transition">Kapat</button>
           </div>

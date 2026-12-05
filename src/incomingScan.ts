@@ -138,6 +138,31 @@ function looksLikePartyName(line: string) {
   return /[A-Za-zÇĞİÖŞÜçğıöşü]{3,}/.test(s);
 }
 
+/** PDF tek satıra yapışır. SAYIN’dan önceki ilk ad satıcıdır. */
+function sellerNameBeforeBuyer(compact: string) {
+  if (!/say[ıi]n/i.test(compact)) return '';
+  let head = compact.split(/say[ıi]n/i)[0] || '';
+  head = head.split(/e-?\s*ar[sş]iv|e-?\s*fatura/i)[0] || head;
+  const stop = /^(mah(alle)?|cad(de)?|sok(ak)?|sk|no|kap[ıi]|tel|fax|vergi|tckn|vkn|web|e-?posta|sultan|istanbul|ankara|izmir)\b/i;
+  const words: string[] = [];
+  for (const w of head.trim().split(/\s+/)) {
+    const bare = w.replace(/[.:;,]+$/g, '');
+    if (!bare) continue;
+    if (/^(e-?belge|fatura|ettn|gib|qr|kod)$/i.test(bare)) continue;
+    if (stop.test(bare) || /^\d/.test(bare)) break;
+    words.push(bare);
+    if (words.length >= 5) break;
+  }
+  const name = words.join(' ').trim();
+  return looksLikePartyName(name) ? name : '';
+}
+
+function sellerTaxBeforeBuyer(compact: string) {
+  if (!/say[ıi]n/i.test(compact)) return '';
+  const head = compact.split(/say[ıi]n/i)[0] || '';
+  return labeledTaxNos(head).find(n => n.length === 10 || n.length === 11) || '';
+}
+
 /** Etiket yoksa satıcı, SAYIN / e-Arşiv satırından önceki ilk isimdir. */
 function sellerNameFromLines(raw: string) {
   if (!/say[ıi]n/i.test(raw) || !/e-?\s*ar[sş]iv|e-?\s*fatura|vkntckn/i.test(raw)) return '';
@@ -185,11 +210,16 @@ export function parseInvoiceText(text: string, hint: ScanDraft['source']): ScanD
     if (unvan && !BUYER_HINT.test(unvan[1])) contractorName = unvan[1].trim();
   }
   if (!contractorName) contractorName = sellerNameFromLines(raw);
+  if (!contractorName) contractorName = sellerNameBeforeBuyer(compact);
 
   const qr = gibQrFields(compact);
   if (qr?.no) invoiceNo = qr.no;
   if (qr?.tarih) issueDate = qr.tarih;
   if (qr?.tax) taxNo = qr.tax;
+  else {
+    const beforeBuyer = sellerTaxBeforeBuyer(compact);
+    if (beforeBuyer) taxNo = beforeBuyer;
+  }
 
   const net = moneyNear(raw, [
     /mal\s*hizmet\s*toplam/,
