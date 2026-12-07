@@ -50,6 +50,7 @@ export function isBankaNakitDisiCikis(inv: any) {
   const source = String(inv?.paid_source || '');
   if (cat === 'salary_payroll' && (/\(\s*Kasa\s*\)/i.test(no) || source === 'cash')) return false;
   if (cat === 'employee_advance_paid' && (/\(\s*Banka\s*\)/i.test(no) || source === 'bank')) return true;
+  if ((cat === 'subcontractor_advance_paid' || cat === 'supplier_advance') && (/\(\s*Banka\s*\)/i.test(no) || source === 'bank')) return true;
   if (/\(\s*Banka\s*\)/i.test(no) || /^BANKA\s*-/i.test(no)) return true;
   if (/^ÖDEME\s*-/i.test(no)) return true;
   if (cat === 'subcontractor_paid_outflow' || cat === 'salary_payroll' || cat === 'taxes_sgk') return true;

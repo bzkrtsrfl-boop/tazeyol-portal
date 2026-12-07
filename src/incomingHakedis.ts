@@ -32,6 +32,68 @@ export function amountsCloseExpected(a: number, b: number) {
   return Math.abs(a - b) <= Math.max(1, b * 0.01);
 }
 
+export function calendarYm(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Takvimde bir önceki ay. Faturaları kesilmeden bu ay bitmiş sayılmaz. */
+export function tripOwnerCutoffYm(now = new Date()) {
+  const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Bu ay ve sonrası plaka tanımına bakar.
+ * Bir önceki ay, fatura kesimi bitmeden bitmiş sayılmaz ve yine plaka tanımına bakar.
+ * Kesim bitince (eksik fatura kalmayınca) o ayın satırındaki ad durur. Daha eski ay satırda kalır.
+ */
+export function sourceFollowsPlate(ym: string, now = new Date(), previousMonthInvoicesOpen?: boolean) {
+  const month = String(ym || '').slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month)) return false;
+  if (month >= calendarYm(now)) return true;
+  if (month === tripOwnerCutoffYm(now)) return previousMonthInvoicesOpen !== false;
+  return false;
+}
+
+function activeOwnerName(rows: any[] | undefined, plate: string) {
+  const key = rentalPlateKey(plate);
+  if (!key) return '';
+  let inactive = '';
+  for (const row of rows || []) {
+    if (rentalPlateKey(row?.plate) !== key) continue;
+    const who = String(row?.contractor_name || '').trim();
+    if (!who) continue;
+    if (row?.is_active === false) {
+      if (!inactive) inactive = who;
+      continue;
+    }
+    return who;
+  }
+  return inactive;
+}
+
+/** Açık aydaki filo kaynağı: araç künyesi. Künyede yoksa filo plaka kartı. */
+export function liveFiloOwnerName(plate: string, plates?: any[] | null, fleetVehicles?: any[] | null) {
+  return activeOwnerName(fleetVehicles || [], plate) || activeOwnerName(plates || [], plate);
+}
+
+export function tripOwnerPatches(
+  trips: any[] | null | undefined,
+  plates: any[] | null | undefined,
+  fleetVehicles: any[] | null | undefined,
+  previousMonthInvoicesOpen?: boolean
+) {
+  const patches: { id: string; contractor_name: string }[] = [];
+  (trips || []).forEach((t: any) => {
+    const ym = String(t?.year_month || '').slice(0, 7);
+    if (!t?.id || !ym || !sourceFollowsPlate(ym, new Date(), previousMonthInvoicesOpen)) return;
+    const next = liveFiloOwnerName(t.plate, plates, fleetVehicles);
+    if (!next || String(t.contractor_name || '').trim() === next) return;
+    patches.push({ id: String(t.id), contractor_name: next });
+  });
+  return patches;
+}
+
 const EXPECTED_SKIP_TOKENS = new Set([
   'kafe', 'cafe', 'restoran', 'isletme', 'isletmeciligi', 'gida', 'yemek',
   'multeci', 'limited', 'sirketi', 'otomotiv', 'insaat'
@@ -171,16 +233,21 @@ function settlementPayable(row: any, fleetVehicles: any[], visitUnits?: Record<s
 }
 
 function rowStamp(row: any) {
+  const issued = Date.parse(String(row?.fis_issued_at || '')) || 0;
+  if (issued) return issued;
   return Date.parse(String(row?.updated_at || row?.created_at || '')) || 0;
 }
 
-/** Aynı plaka ve ay: eksiklik işlenmiş (yüksek) fiş. Eşitse son kayıt. */
-function preferSettlement(prev: any, row: any, fleetVehicles: any[], visitUnits?: Record<string, number>) {
+/** Son kesilen fişin ödeneceği. Fiş kaydı yoksa satırın güncel hesabı. */
+function issuedPayable(row: any, fleetVehicles: any[], visitUnits?: Record<string, number>) {
+  const stamped = Number(row?.fis_payable);
+  if (Number.isFinite(stamped) && stamped > 0.009) return stamped;
+  return settlementPayable(row, fleetVehicles, visitUnits);
+}
+
+/** Aynı plaka ve ay: en son kesilen fiş. İlk tutar, son fiş dururken kullanılmaz. */
+function preferSettlement(prev: any, row: any) {
   if (!prev) return row;
-  const pay = settlementPayable(row, fleetVehicles, visitUnits);
-  const prevPay = settlementPayable(prev, fleetVehicles, visitUnits);
-  if (pay > prevPay + 0.05) return row;
-  if (prevPay > pay + 0.05) return prev;
   return rowStamp(row) >= rowStamp(prev) ? row : prev;
 }
 
@@ -192,11 +259,13 @@ export function expectedHakedisForName(
   plates: any[],
   plateRentals: any[] = [],
   fleetVehicles: any[] = [],
-  visitUnits?: Record<string, number>
+  visitUnits?: Record<string, number>,
+  followPlate?: boolean
 ): ExpectedHakedis {
   const whos = namesOf(name);
   const ym = String(yearMonth || '').slice(0, 7);
   if (!whos.length || !ym) return emptyExpected();
+  const live = followPlate !== undefined ? followPlate : sourceFollowsPlate(ym);
   const universe = collectUniverse(rentals, trips, plates, plateRentals, [
     ...whos,
     ...(fleetVehicles || []).map((v: any) => String(v?.contractor_name || ''))
@@ -218,7 +287,7 @@ export function expectedHakedisForName(
     if (month !== ym || !plateKey) return;
     const gid = String(rentalRowGroup(r) || 'magazalar');
     const key = `${gid}|${plateKey}`;
-    latestByPlate.set(key, preferSettlement(latestByPlate.get(key), r, fleetVehicles, visitUnits));
+    latestByPlate.set(key, preferSettlement(latestByPlate.get(key), r));
   });
   (rentals || []).forEach((r: any) => {
     if (String(r.year_month || '').slice(0, 7) !== ym) return;
@@ -227,28 +296,19 @@ export function expectedHakedisForName(
       const gid = String(rentalRowGroup(r) || 'magazalar');
       if (latestByPlate.get(`${gid}|${plateKey}`) !== r) return;
     }
-    const payable = settlementPayable(r, fleetVehicles, visitUnits);
+    const payable = issuedPayable(r, fleetVehicles, visitUnits);
     if (payable < 0.009) return;
-    const byName = anyPartyMatch(whos, String(r.contractor_name || ''), universe);
-    const byPlate = plateKey ? ownedPlates.has(plateKey) : false;
-    if (!byName && !byPlate) return;
+    const rowName = String(r.contractor_name || '').trim();
+    const cardName = liveFiloOwnerName(r.plate, plates, fleetVehicles);
+    const owner = live ? (cardName || rowName) : rowName;
+    const byName = !!owner && anyPartyMatch(whos, owner, universe);
+    const byOwned = !live && plateKey ? ownedPlates.has(plateKey) : false;
+    if (!byName && !byOwned) return;
     const gid = String(rentalRowGroup(r) || 'magazalar');
     const list = groupPlates.get(gid) || [];
     list.push({ plate: String(r.plate || plateKey || '').trim() || 'plaka yok', amount: payable });
     groupPlates.set(gid, list);
   });
-
-  const namesByPlate = new Map<string, string[]>();
-  const addPlateName = (plate: any, name: any) => {
-    const key = rentalPlateKey(plate);
-    const who = String(name || '').trim();
-    if (!key || !who) return;
-    const list = namesByPlate.get(key) || [];
-    if (!list.includes(who)) list.push(who);
-    namesByPlate.set(key, list);
-  };
-  (plates || []).forEach((p: any) => addPlateName(p.plate, p.contractor_name));
-  (fleetVehicles || []).forEach((v: any) => addPlateName(v.plate, v.contractor_name));
 
   const filoByPlate = new Map<string, number>();
   (trips || []).forEach((t: any) => {
@@ -256,12 +316,13 @@ export function expectedHakedisForName(
     const amt = Number(t.total_amount) || 0;
     if (amt < 0.009) return;
     const plateKey = rentalPlateKey(t.plate);
-    const rowName = String(t.contractor_name || '');
-    const plateNames = plateKey ? (namesByPlate.get(plateKey) || []) : [];
-    const byRow = !!rowName && anyPartyMatch(whos, rowName, universe);
-    const byPlate = plateNames.some(n => anyPartyMatch(whos, n, universe));
+    const rowName = String(t.contractor_name || '').trim();
     const byOwned = plateKey ? ownedPlates.has(plateKey) : false;
-    if (!byRow && !byPlate && !byOwned) return;
+    const owner = live ? (liveFiloOwnerName(t.plate, plates, fleetVehicles) || rowName) : rowName;
+    const byOwner = !!owner && anyPartyMatch(whos, owner, universe);
+    if (live) {
+      if (!byOwner) return;
+    } else if (!byOwner && !byOwned) return;
     const plate = String(t.plate || plateKey || '').trim() || 'plaka yok';
     filoByPlate.set(plate, (filoByPlate.get(plate) || 0) + amt);
   });
@@ -356,33 +417,29 @@ export function missingInvoiceGaps(
   plateRentals: any[],
   incomingRows: any[],
   fleetVehicles: any[] = [],
-  visitUnits?: Record<string, number>
+  visitUnits?: Record<string, number>,
+  followPlate?: boolean
 ): { groups: InvoiceGapGroup[]; expecting: boolean } {
   const ym = String(yearMonth || '').slice(0, 7);
   if (!ym) return { groups: [], expecting: false };
+  const live = followPlate !== undefined ? followPlate : sourceFollowsPlate(ym);
   const universe = collectUniverse(rentals, trips, plates, plateRentals, (fleetVehicles || []).map((v: any) => String(v?.contractor_name || '')));
-  const plateToWho = new Map<string, string>();
-  const rememberPlate = (plate: any, name: any) => {
-    const key = rentalPlateKey(plate);
-    const who = String(name || '').trim();
-    if (key && who && !plateToWho.has(key)) plateToWho.set(key, who);
-  };
-  (fleetVehicles || []).forEach((v: any) => rememberPlate(v.plate, v.contractor_name));
-  (plates || []).forEach((p: any) => rememberPlate(p.plate, p.contractor_name));
 
   const sourceNames: string[] = [];
   (rentals || []).forEach((r: any) => {
     if (String(r.year_month || '').slice(0, 7) !== ym) return;
-    if (settlementPayable(r, fleetVehicles, visitUnits) < 0.009) return;
-    const n = String(r.contractor_name || '').trim();
+    if (issuedPayable(r, fleetVehicles, visitUnits) < 0.009) return;
+    const rowName = String(r.contractor_name || '').trim();
+    const cardName = liveFiloOwnerName(r.plate, plates, fleetVehicles);
+    const n = live ? (cardName || rowName) : rowName;
     if (n && !isOwnCompanyName(n)) sourceNames.push(n);
   });
   (trips || []).forEach((t: any) => {
     if (String(t.year_month || '').slice(0, 7) !== ym) return;
     if ((Number(t.total_amount) || 0) < 0.009) return;
-    const plateKey = rentalPlateKey(t.plate);
-    const plateName = plateKey ? String(plateToWho.get(plateKey) || '').trim() : '';
-    const n = plateName || String(t.contractor_name || '').trim();
+    const rowName = String(t.contractor_name || '').trim();
+    const cardName = liveFiloOwnerName(t.plate, plates, fleetVehicles);
+    const n = live ? (cardName || rowName) : (rowName || cardName);
     if (n && !isOwnCompanyName(n)) sourceNames.push(n);
   });
 
@@ -398,7 +455,7 @@ export function missingInvoiceGaps(
   const buckets = new Map<string, InvoiceGapRow[]>();
 
   parties.forEach(names => {
-    const exp = expectedHakedisForName(names, ym, rentals, trips, plates, plateRentals, fleetVehicles, visitUnits);
+    const exp = expectedHakedisForName(names, ym, rentals, trips, plates, plateRentals, fleetVehicles, visitUnits, live);
     const atoms: GapAtom[] = [];
     const groupAmount = new Map<string, { label: string; amount: number }>();
     (exp.lines || []).forEach(line => {

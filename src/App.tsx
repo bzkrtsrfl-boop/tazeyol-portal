@@ -46,6 +46,8 @@ import {
   Inbox
 } from 'lucide-react';
 import { supabase } from './supabase';
+import { bandsFromStored, isDueThisMonthOrEarlier, scheduleFromBands, scheduleFromStored, type AmountStep, type PlanBand } from './paymentPlans';
+import { missingInvoiceGaps, tripOwnerCutoffYm, tripOwnerPatches } from './incomingHakedis';
 import { fetchProfile, PORTAL_MODULES, normalizeGroups, normalizeAccess, roleCanView, needsFinanceData, moduleAccessLevel, incomingInvoiceAccess, portalAccessBrief, type AccessLevel } from './auth';
 import UserAccessPanel from './UserAccessPanel';
 import { fetchAllRows, matchCustomer, resolveInvoiceCustomer, invoiceBelongsToCustomer, isLegacyCrcInvoice, isCrcTahsilatDoc, isCrcSalesInvoiceDoc, retitleInvoiceCustomer, findCrcCustomer, findMigrosCustomer, findAtifCustomer, findIdealTarimCustomer, eylulMisfiledOwner, isCustomerMoneyInvoice, extractSalesInvoiceKeys, type Customer } from './db';
@@ -138,13 +140,14 @@ function PortalTechFooter() {
 const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   office_expense: 'Ofis & Kırtasiye',
   rent_utility: 'Kira, elektrik, su, doğalgaz',
+  loan_installment: 'Kredi / leasing',
   software_telecom: 'Yazılım, bilişim & araç takip',
   advocate_consulting: 'Avukat / hukuk & danışmanlık',
   cargo_stationery: 'Kargo, noter & resmi evrak',
   hamaliye_labor: 'Hamaliye / Harcırah / İşçilik',
   logistics_service: 'Lojistik Hizmeti Alımı',
   general_expense: 'Genel şirket masrafı',
-  owner_personal: 'Şirket dışı harcama',
+  owner_personal: 'Şahsi harcama',
   maintenance: 'Tamir / bakım / servis',
   tires: 'Lastik / yedek parça',
   general_fuel: 'Genel akaryakıt / mazot',
@@ -515,6 +518,20 @@ function rentalFisMarkup(row: any) {
       <div style="margin-top:8px;color:#64748b">Bu fiş bilgi içindir; fatura ve cari bu fişten yazılmaz.</div>
     </div>
   </div>`;
+}
+
+async function patchRentalSettlement(id: string, payload: any) {
+  const optional = ['fis_issued_at', 'fis_payable', 'muavin_fee', 'work_group', 'status'];
+  let body = { ...payload };
+  for (let i = 0; i < optional.length + 1; i++) {
+    const { error } = await supabase.from('rental_settlements').update(body).eq('id', id);
+    if (!error) return { error: null as any, body };
+    const msg = String(error.message || '');
+    const col = optional.find(c => body[c] !== undefined && new RegExp(c, 'i').test(msg));
+    if (!col) return { error, body };
+    delete body[col];
+  }
+  return { error: { message: 'Kaydedilemedi' } as any, body };
 }
 
 async function htmlNodeToPdfBlob(
@@ -1651,35 +1668,35 @@ export default function App() {
         const key = `${String(row.year_month || '').slice(0, 7)}|${String(rentalRowGroup(row) || 'magazalar')}|${rentalPlateKey(row.plate)}`;
         const prev = existingByKey.get(key);
         if (!prev?.id) {
+          row.fis_issued_at = new Date().toISOString();
+          row.fis_payable = rentalSettlementTotals(row, { muavin: Number(row.muavin_fee) || 0 }).payable;
           toInsert.push(row);
           existingByKey.set(key, row);
           continue;
         }
         const patch = { ...row, status: prev.status || row.status };
         if (!(Number(patch.extra_work) > 0.009) && Number(prev.extra_work) > 0.009) patch.extra_work = prev.extra_work;
-        let res = await supabase.from('rental_settlements').update(patch).eq('id', prev.id);
-        if (res.error && /work_group|status/i.test(res.error.message || '')) {
-          const { work_group: _g, status: _s, ...rest } = patch;
-          res = await supabase.from('rental_settlements').update(rest).eq('id', prev.id);
-        }
-        if (res.error && /muavin_fee/i.test(res.error.message || '')) {
-          const { muavin_fee: _m, ...rest } = patch;
-          res = await supabase.from('rental_settlements').update(rest).eq('id', prev.id);
-        }
-        if (res.error) { error = res.error; break; }
-        existingByKey.set(key, { ...prev, ...patch });
+        patch.fis_issued_at = new Date().toISOString();
+        patch.fis_payable = rentalSettlementTotals(patch, { muavin: Number(patch.muavin_fee) || 0 }).payable;
+        const saved = await patchRentalSettlement(prev.id, patch);
+        if (saved.error) { error = saved.error; break; }
+        existingByKey.set(key, { ...prev, ...saved.body });
         updated += 1;
       }
       if (!error && toInsert.length) {
-        let res = await supabase.from('rental_settlements').insert(toInsert);
-        if (res.error && /work_group|status/i.test(res.error.message || '')) {
-          const slim = toInsert.map(({ work_group: _g, status: _s, ...rest }) => rest);
-          res = await supabase.from('rental_settlements').insert(slim);
-        }
-        if (res.error && /muavin_fee/i.test(res.error.message || '')) {
-          const slim = toInsert.map(({ muavin_fee: _m, ...rest }) => rest);
-          res = await supabase.from('rental_settlements').insert(slim);
-          if (!res.error) alert('Satırlar yüklendi ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
+        let rowsToWrite = toInsert.map((r: any) => ({ ...r }));
+        let res = await supabase.from('rental_settlements').insert(rowsToWrite);
+        const droppable = ['work_group', 'status', 'muavin_fee', 'fis_issued_at', 'fis_payable'];
+        for (let i = 0; res.error && i < droppable.length; i++) {
+          const msg = String(res.error.message || '');
+          const col = droppable.find(c => new RegExp(c, 'i').test(msg) && rowsToWrite.some((r: any) => r[c] !== undefined));
+          if (!col) break;
+          rowsToWrite = rowsToWrite.map((r: any) => {
+            const next = { ...r };
+            delete next[col];
+            return next;
+          });
+          res = await supabase.from('rental_settlements').insert(rowsToWrite);
         }
         error = res.error;
       }
@@ -1764,19 +1781,16 @@ export default function App() {
       status: opts?.status || (rentalEditRow.status === 'approved' ? 'approved' : (rentalEditRow.status === 'draft' ? 'submitted' : rentalEditRow.status))
     };
     Object.keys(payload).forEach(k => payload[k] === undefined && delete payload[k]);
-    let { error } = await supabase.from('rental_settlements').update(payload).eq('id', rentalEditRow.id);
-    if (error && /muavin_fee/i.test(error.message || '')) {
-      const { muavin_fee: _m, ...rest } = payload;
-      const retry = await supabase.from('rental_settlements').update(rest).eq('id', rentalEditRow.id);
-      error = retry.error;
-      if (!error) alert('Kaydedildi ama muavin kolonu yok. setup_rental_muavin_visit.sql dosyasını bir kez Run edin.');
-    }
-    if (error) {
-      alert('Kaydedilemedi: ' + error.message);
+    payload.fis_issued_at = new Date().toISOString();
+    payload.fis_payable = rentalRowTotals({ ...rentalEditRow, ...payload }).payable;
+    const saved = await patchRentalSettlement(rentalEditRow.id, payload);
+    if (saved.error) {
+      alert('Kaydedilemedi: ' + saved.error.message);
       return false;
     }
-    setDbRentalSettlements(prev => prev.map((r: any) => r.id === rentalEditRow.id ? { ...r, ...payload } : r));
-    setRentalEditRow((prev: any) => prev && prev.id === rentalEditRow.id ? { ...prev, ...payload } : prev);
+    const written = saved.body;
+    setDbRentalSettlements(prev => prev.map((r: any) => r.id === rentalEditRow.id ? { ...r, ...written } : r));
+    setRentalEditRow((prev: any) => prev && prev.id === rentalEditRow.id ? { ...prev, ...written } : prev);
     const unit = payload.fuel_unit_price;
     const prevUnit = Number(rentalEditRow.fuel_unit_price) || 0;
     const unitChanged = unit != null && Math.abs(Number(unit) - prevUnit) > 0.009;
@@ -1938,6 +1952,7 @@ export default function App() {
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
   const [expenseSortField, setExpenseSortField] = useState<'invoice_no' | 'issue_date' | 'total_amount'>('issue_date');
   const [expenseSortOrder, setExpenseSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [futurePlansOpen, setFuturePlansOpen] = useState(false);
   const [incomeInSort, setIncomeInSort] = useState<ColumnSort>({ field: 'date', dir: 'asc' });
   const [incomeOutSort, setIncomeOutSort] = useState<ColumnSort>({ field: 'date', dir: 'asc' });
   const [incomeGiderKalemFilter, setIncomeGiderKalemFilter] = useState<string | null>(null);
@@ -2013,6 +2028,9 @@ export default function App() {
   // 3. VERİTABANI STATE'LERİ
   const [dbVehicles, setDbVehicles] = useState<any[]>([]);
   const [dbInvoices, setDbInvoices] = useState<any[]>([]);
+  const [dbPaymentPlans, setDbPaymentPlans] = useState<any[]>([]);
+  const [dbPaymentPlanSteps, setDbPaymentPlanSteps] = useState<any[]>([]);
+  const [dbPaymentPlanDues, setDbPaymentPlanDues] = useState<any[]>([]);
   const [dbEmployees, setDbEmployees] = useState<any[]>([]);
   const [dbAdvances, setDbAdvances] = useState<any[]>([]);
   const [dbCreditCards, setDbCreditCards] = useState<any[]>([]);
@@ -2141,6 +2159,115 @@ export default function App() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
   });
 
+  const syncPaymentPlans = async (plans: any[], steps: any[], dues: any[], invoices: any[]) => {
+    if (!isAdmin || !plans.length) return { dues, changed: false };
+    const today = new Date().toISOString().split('T')[0];
+    let changed = false;
+    const dueList = [...dues];
+    const haveByPlan = new Map<string, Set<string>>();
+    dueList.forEach(d => {
+      const key = String(d.plan_id);
+      const set = haveByPlan.get(key) || new Set<string>();
+      set.add(sanitizeDate(d.due_date));
+      haveByPlan.set(key, set);
+    });
+    for (const plan of plans) {
+      if (plan.active === false) continue;
+      const planSteps: AmountStep[] = steps
+        .filter(s => String(s.plan_id) === String(plan.id))
+        .map(s => ({ fromDate: sanitizeDate(s.from_date), amount: parseLocaleNumber(s.amount) }));
+      const schedule = scheduleFromStored(sanitizeDate(plan.first_due), Number(plan.installment_count) || 0, planSteps);
+      const have = haveByPlan.get(String(plan.id)) || new Set<string>();
+      for (const row of schedule) {
+        if (have.has(row.dueDate)) continue;
+        const ins = await supabase
+          .from('payment_plan_dues')
+          .insert({ plan_id: plan.id, due_date: row.dueDate, amount: row.amount, status: 'scheduled' })
+          .select('*')
+          .maybeSingle();
+        if (ins.error) {
+          if (!/duplicate|unique/i.test(ins.error.message || '')) console.error('payment plan due', ins.error);
+          continue;
+        }
+        if (ins.data) {
+          dueList.push(ins.data);
+          have.add(row.dueDate);
+          changed = true;
+        }
+      }
+    }
+    const invById = new Map((invoices || []).map((i: any) => [String(i.id), i]));
+    for (const due of dueList) {
+      if (due.status === 'paid' || due.status === 'skipped') continue;
+      const plan = plans.find(p => String(p.id) === String(due.plan_id));
+      if (!plan || plan.active === false) continue;
+      const dueDate = sanitizeDate(due.due_date);
+      if (due.invoice_id) {
+        const inv = invById.get(String(due.invoice_id));
+        if (inv && String(inv.status) === 'paid') {
+          const up = await supabase.from('payment_plan_dues').update({ status: 'paid' }).eq('id', due.id);
+          if (!up.error) {
+            due.status = 'paid';
+            changed = true;
+          }
+          continue;
+        }
+        if (inv) continue;
+        const clear = await supabase.from('payment_plan_dues').update({ invoice_id: null, status: 'scheduled' }).eq('id', due.id);
+        if (clear.error) {
+          console.error('payment plan due link', clear.error);
+          continue;
+        }
+        due.invoice_id = null;
+        due.status = 'scheduled';
+      }
+      if (!isDueThisMonthOrEarlier(dueDate, today)) continue;
+      const amt = parseLocaleNumber(due.amount);
+      if (amt <= 0) continue;
+      const label = yearMonthTrLabel(dueDate.slice(0, 7));
+      const title = uniquifyExpenseTitle(
+        ['Planlı ödeme', plan.title, plan.payee, label].filter(Boolean).join(' · '),
+        invoices,
+        dueDate,
+        amt
+      );
+      const payload: any = {
+        invoice_no: title,
+        direction: 'incoming',
+        category: plan.category || 'rent_utility',
+        total_amount: amt,
+        issue_date: dueDate,
+        due_date: dueDate,
+        status: 'unpaid'
+      };
+      let ins = await supabase.from('invoices').insert([payload]).select('id').maybeSingle();
+      if (ins.error && /duplicate|unique/i.test(ins.error.message || '')) {
+        payload.invoice_no = uniquifyExpenseTitle(`${title} · ${String(due.id).slice(0, 8)}`, invoices, dueDate, amt);
+        ins = await supabase.from('invoices').insert([payload]).select('id').maybeSingle();
+      }
+      if (ins.error || !ins.data?.id) {
+        if (ins.error) console.error('payment plan invoice', ins.error);
+        continue;
+      }
+      const up = await supabase
+        .from('payment_plan_dues')
+        .update({ invoice_id: ins.data.id, status: 'open' })
+        .eq('id', due.id)
+        .is('invoice_id', null)
+        .select('id');
+      if (up.error || !up.data?.length) {
+        await supabase.from('invoices').delete().eq('id', ins.data.id);
+        if (up.error) console.error('payment plan due link', up.error);
+        continue;
+      }
+      due.invoice_id = ins.data.id;
+      due.status = 'open';
+      invoices.push({ ...payload, id: ins.data.id });
+      changed = true;
+    }
+    return { dues: dueList, changed };
+  };
+
   const loadPortalData = async () => {
     setLoading(true);
     try {
@@ -2231,6 +2358,66 @@ export default function App() {
         }
       }
 
+      let paymentPlans: any[] = [];
+      let paymentSteps: any[] = [];
+      let paymentDues: any[] = [];
+      if (finance) {
+        paymentPlans = await load('payment_plans', { column: 'created_at', ascending: false });
+        paymentSteps = await load('payment_plan_steps');
+        paymentDues = await load('payment_plan_dues', { column: 'due_date', ascending: true });
+      }
+      if (isAdmin && paymentPlans.length) {
+        try {
+          const synced = await syncPaymentPlans(paymentPlans, paymentSteps, paymentDues, invData);
+          paymentDues = synced.dues;
+        } catch (planErr) {
+          console.error('payment plans', planErr);
+        }
+      }
+
+      if (isAdmin && (tripSettlementData || []).length) {
+        try {
+          const prevCut = tripOwnerCutoffYm();
+          const prevGaps = missingInvoiceGaps(
+            prevCut,
+            rentalSettlementData || [],
+            tripSettlementData || [],
+            tripPlateData || [],
+            plateRentalData || [],
+            incomingHakedisData || [],
+            aracVehicleData || [],
+            undefined,
+            false
+          );
+          const patches = tripOwnerPatches(tripSettlementData, tripPlateData, aracVehicleData, prevGaps.groups.length > 0);
+          const byName = new Map<string, string[]>();
+          patches.forEach(p => {
+            const ids = byName.get(p.contractor_name) || [];
+            ids.push(p.id);
+            byName.set(p.contractor_name, ids);
+          });
+          for (const [name, ids] of byName) {
+            for (let i = 0; i < ids.length; i += 80) {
+              const chunk = ids.slice(i, i + 80);
+              const { error } = await supabase.from('trip_settlements').update({ contractor_name: name }).in('id', chunk);
+              if (error) {
+                console.error('trip owner', error);
+                continue;
+              }
+              const written = new Set(chunk);
+              (tripSettlementData || []).forEach((t: any) => {
+                if (written.has(t.id)) t.contractor_name = name;
+              });
+            }
+          }
+        } catch (ownerErr) {
+          console.error('trip owner', ownerErr);
+        }
+      }
+
+      setDbPaymentPlans(paymentPlans);
+      setDbPaymentPlanSteps(paymentSteps);
+      setDbPaymentPlanDues(paymentDues);
       setDbPaymentBatches(batchData);
       setDbAdvanceInstallments(instData);
       setDbVehicles(vData);
@@ -2705,6 +2892,163 @@ export default function App() {
     };
   };
 
+  /**
+   * Güncel avans: bugün hâlâ kapanmamış tutar. Bakiye sıfıra veya artıya dönünce eski avans düşer.
+   * Taksitte kesilip kapanmış aylar düşer; henüz gelmemiş taksitler eklenir.
+   * Dönem avansı: seçilen aylarda işlenen avans. Sonraki aylar bu rakamı silmez.
+   */
+  const employeeAdvanceView = (emp: any, viewMonths: string[] | null) => {
+    const booksFrom = employeeBooksFromYm(emp);
+    const closedYm = personnelClosedYearMonth();
+    const through = currentPayYearMonth();
+    const end = through >= booksFrom ? through : booksFrom;
+    const months = yearMonthsBetween(booksFrom, end).filter(ym => ym >= personnelBooksStartYm);
+    const view = new Set(viewMonths || []);
+    const empIdStr = String(emp?.id || '');
+    type Ev = { date: string; sort: string; kind: 'earn' | 'advance' | 'pay'; ym: string; amount: number };
+    const events: Ev[] = [];
+    let periodBooked = 0;
+    const notePeriod = (ym: string, amount: number) => {
+      if (viewMonths && view.has(ym) && amount > 0.009) periodBooked += amount;
+    };
+    months.forEach(ym => {
+      if (ym <= closedYm && employeeSalaryAccruesInMonth(emp, ym)) {
+        const amt = employeePayForMonth(emp, ym).base;
+        if (amt > 0.009) {
+          events.push({ date: `${addYearMonth(ym, 1)}-01`, sort: 'Sabit maaş', kind: 'earn', ym, amount: amt });
+        }
+      }
+      (dbEmployeeTransactions || []).forEach((tx: any) => {
+        if (String(tx.employee_id) !== empIdStr) return;
+        const d = sanitizeDate(tx.transaction_date || tx.created_at);
+        const tot = cleanNumber(tx.total_amount);
+        if (tx.type === 'bonus' || tx.type === 'advance') {
+          if (!d || d.slice(0, 7) !== ym || tot <= 0.009) return;
+          events.push({
+            date: d,
+            sort: tx.type === 'bonus' ? 'Sefer / prim' : 'Münferit avans',
+            kind: tx.type === 'bonus' ? 'earn' : 'advance',
+            ym,
+            amount: tot
+          });
+          if (tx.type === 'advance') notePeriod(ym, tot);
+          return;
+        }
+        if (tx.type === 'installment_advance') {
+          const inst = Math.max(1, Number(tx.installment_count) || 1);
+          const startYm = (d || `${ym}-01`).slice(0, 7);
+          const elapsed = monthsBetween(startYm, ym);
+          if (elapsed < 0 || elapsed >= inst) return;
+          const cutAmt = cleanNumber(tx.monthly_cut || Math.round(tot / inst));
+          if (cutAmt > 0.009) {
+            events.push({ date: `${ym}-01`, sort: 'Taksit kesintisi', kind: 'advance', ym, amount: cutAmt });
+            notePeriod(ym, cutAmt);
+          }
+        }
+      });
+      (dbAdvances || []).forEach((a: any) => {
+        if (!employeeMatchesAdvance(emp, a)) return;
+        const d = sanitizeDate(a.issue_date || a.payment_date || a.created_at);
+        const tot = cleanNumber(a.total_amount);
+        if (a.payment_type === 'employee_bonus') {
+          if (!d || d.slice(0, 7) !== ym || tot <= 0.009) return;
+          events.push({ date: d, sort: 'Kasa prim', kind: 'earn', ym, amount: tot });
+          return;
+        }
+        const inst = Math.max(1, Number(a.total_installments) || 1);
+        const isInst = String(a.payment_type || '').includes('installment') || inst > 1;
+        if (isInst) {
+          const startYm = (d || `${ym}-01`).slice(0, 7);
+          const elapsed = monthsBetween(startYm, ym);
+          if (elapsed < 0 || elapsed >= inst) return;
+          const remaining = a.remaining_amount === null || a.remaining_amount === undefined ? tot : cleanNumber(a.remaining_amount);
+          const cutAmt = Math.round(Math.min(remaining, tot / inst) * 100) / 100;
+          if (cutAmt > 0.009) {
+            events.push({ date: `${ym}-01`, sort: 'Kasa taksit kesintisi', kind: 'advance', ym, amount: cutAmt });
+            notePeriod(ym, cutAmt);
+          }
+          return;
+        }
+        if (!d || d.slice(0, 7) !== ym) return;
+        const remaining = a.remaining_amount === null || a.remaining_amount === undefined ? tot : cleanNumber(a.remaining_amount);
+        const cutAmt = remaining > 0 ? remaining : tot;
+        if (cutAmt > 0.009) {
+          events.push({ date: d, sort: 'Kasa avans', kind: 'advance', ym, amount: cutAmt });
+          notePeriod(ym, cutAmt);
+        }
+      });
+      (dbInvoices || []).forEach((inv: any) => {
+        if (!salaryPayrollMatchesEmployee(inv, emp)) return;
+        const d = sanitizeDate(inv.issue_date || inv.created_at);
+        if (!d || d < `${personnelBooksStartYm}-01` || d < `${booksFrom}-01`) return;
+        if (bordroMonthOfPayment(d, booksFrom) !== ym) return;
+        const amt = cleanNumber(inv.total_amount);
+        if (amt > 0.009) events.push({ date: d, sort: 'Ödeme', kind: 'pay', ym, amount: amt });
+      });
+    });
+    events.sort((a, b) => a.date.localeCompare(b.date) || a.sort.localeCompare(b.sort, 'tr'));
+    const chunks: { ym: string; left: number }[] = [];
+    let balance = 0;
+    const wipeIfSquare = () => {
+      if (balance >= -0.009) chunks.forEach(c => { c.left = 0; });
+    };
+    events.forEach(ev => {
+      const amt = Math.round(ev.amount * 100) / 100;
+      if (ev.kind === 'earn') {
+        balance = Math.round((balance + amt) * 100) / 100;
+        let left = amt;
+        for (const c of chunks) {
+          if (left <= 0.009) break;
+          const take = Math.min(c.left, left);
+          c.left = Math.round((c.left - take) * 100) / 100;
+          left = Math.round((left - take) * 100) / 100;
+        }
+        wipeIfSquare();
+        return;
+      }
+      if (ev.kind === 'advance') {
+        balance = Math.round((balance - amt) * 100) / 100;
+        chunks.push({ ym: ev.ym, left: amt });
+        wipeIfSquare();
+        return;
+      }
+      balance = Math.round((balance - amt) * 100) / 100;
+      wipeIfSquare();
+    });
+    let future = 0;
+    const addUncutTail = (startYm: string, inst: number, monthly: number) => {
+      if (!startYm || monthly <= 0.009) return;
+      for (let i = 0; i < inst; i++) {
+        const ym = addYearMonth(startYm, i);
+        if (ym <= through) continue;
+        future += monthly;
+        notePeriod(ym, monthly);
+      }
+    };
+    (dbEmployeeTransactions || []).forEach((tx: any) => {
+      if (String(tx.employee_id) !== empIdStr || tx.type !== 'installment_advance') return;
+      const d = sanitizeDate(tx.transaction_date || tx.created_at);
+      const inst = Math.max(1, Number(tx.installment_count) || 1);
+      const tot = cleanNumber(tx.total_amount);
+      const monthly = cleanNumber(tx.monthly_cut || Math.round(tot / inst));
+      addUncutTail((d || '').slice(0, 7), inst, monthly);
+    });
+    (dbAdvances || []).forEach((a: any) => {
+      if (!employeeMatchesAdvance(emp, a) || a.payment_type === 'employee_bonus') return;
+      const inst = Math.max(1, Number(a.total_installments) || 1);
+      const isInst = String(a.payment_type || '').includes('installment') || inst > 1;
+      if (!isInst) return;
+      const d = sanitizeDate(a.issue_date || a.payment_date || a.created_at);
+      const tot = cleanNumber(a.total_amount);
+      const remaining = a.remaining_amount === null || a.remaining_amount === undefined ? tot : cleanNumber(a.remaining_amount);
+      const monthly = Math.round(Math.min(remaining, tot / inst) * 100) / 100;
+      addUncutTail((d || '').slice(0, 7), inst, monthly);
+    });
+    const openNow = Math.round((chunks.filter(c => c.left > 0.009).reduce((s, c) => s + c.left, 0) + future) * 100) / 100;
+    const period = viewMonths ? Math.round(periodBooked * 100) / 100 : 0;
+    return { openNow, period };
+  };
+
   const employeeUnpaidFromBooks = (emp: any) => employeeBooksBreakdown(emp).unpaid;
 
 // SEÇİLEN ALT YÜKLENİCİ CARİ DETAYI STATE'İ
@@ -2923,6 +3267,8 @@ export default function App() {
     paid: 0
   });
   const [singlePayLines, setSinglePayLines] = useState<{ key: string; date: string; label: string; title: string; amount: number; selected: boolean }[]>([]);
+  const [singlePayExtraAmount, setSinglePayExtraAmount] = useState('');
+  const [singlePayExtraNote, setSinglePayExtraNote] = useState('');
 
   // TAŞERON IBAN MODALI (EKLE VE DÜZENLE)
   const [isSubIbanModalOpen, setIsSubIbanModalOpen] = useState(false);
@@ -3019,6 +3365,15 @@ export default function App() {
     status: 'unpaid',
     paidSource: 'bank'
   });
+  const emptyPlanForm = () => ({
+    title: '',
+    payee: '',
+    category: 'rent_utility',
+    bands: [{ fromDate: '', amount: '', months: '1' }] as { fromDate: string; amount: string; months: string }[]
+  });
+  const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
+  const [planForm, setPlanForm] = useState(emptyPlanForm);
   const emptySupplierAdvance = {
     companyName: '',
     actionType: 'advance' as 'advance' | 'installment_advance',
@@ -3387,8 +3742,10 @@ export default function App() {
       ].includes(i.category))
       .forEach(d => {
         const due = sanitizeDate(d.due_date);
+        const monthEnd = calendarMonthRange(today.slice(0, 7)).end;
+        if (!due || due > monthEnd) return;
         const diff = daysUntilDate(due);
-        if (diff === null || diff > 3) return;
+        if (diff === null) return;
         const alertAmount = cleanNumber(d.total_amount);
         if (alertAmount > 0) pendingDebts.push({ ...d, diffDays: diff, alertAmount, due });
       });
@@ -5360,7 +5717,39 @@ export default function App() {
     };
     const bookDay = (i: any) =>
       sanitizeDate(i.category === 'traffic_fines' ? (i.due_date || i.issue_date) : i.issue_date);
-    return (dbInvoices || [])
+    const today = new Date().toISOString().split('T')[0];
+    const invById = new Map((dbInvoices || []).map((i: any) => [String(i.id), i]));
+    const planRows = (dbPaymentPlanDues || []).flatMap((due: any) => {
+      if (due.status === 'paid' || due.status === 'skipped') return [];
+      const dueDate = sanitizeDate(due.due_date);
+      if (!isDueThisMonthOrEarlier(dueDate, today)) return [];
+      if (due.invoice_id && invById.has(String(due.invoice_id))) return [];
+      const plan = (dbPaymentPlans || []).find((p: any) => String(p.id) === String(due.plan_id));
+      if (!plan || plan.active === false) return [];
+      const amt = parseLocaleNumber(due.amount);
+      if (amt <= 0) return [];
+      const already = (dbInvoices || []).some((i: any) =>
+        i.status !== 'paid'
+        && sanitizeDate(i.issue_date) === dueDate
+        && Math.abs(cleanNumber(i.total_amount) - amt) < 0.05
+        && String(i.invoice_no || '').includes(String(plan.title || ''))
+      );
+      if (already) return [];
+      const label = yearMonthTrLabel(dueDate.slice(0, 7));
+      return [{
+        id: `plan-due-${due.id}`,
+        planDueId: due.id,
+        fromPlan: true,
+        invoice_no: ['Planlı ödeme', plan.title, plan.payee, label].filter(Boolean).join(' · '),
+        direction: 'incoming',
+        category: plan.category || 'rent_utility',
+        total_amount: amt,
+        issue_date: dueDate,
+        due_date: dueDate,
+        status: 'unpaid'
+      }];
+    });
+    return [...planRows, ...(dbInvoices || [])]
       .filter((i: any) => !skip.includes(i.category))
       .filter((i: any) => {
         if (expenseStatusFilter === 'unpaid') return true;
@@ -5390,7 +5779,31 @@ export default function App() {
         }
         return expenseSortOrder === 'asc' ? cmp : -cmp;
       });
-  }, [dbInvoices, expenseSearchTerm, expenseStatusFilter, expenseCategoryFilter, expenseSortField, expenseSortOrder, filterStartDate, filterEndDate]);
+  }, [dbInvoices, dbPaymentPlans, dbPaymentPlanDues, expenseSearchTerm, expenseStatusFilter, expenseCategoryFilter, expenseSortField, expenseSortOrder, filterStartDate, filterEndDate]);
+
+  const paymentPlanCards = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    const ym = today.slice(0, 7);
+    return (dbPaymentPlans || []).map((plan: any) => {
+      const dues = (dbPaymentPlanDues || [])
+        .filter((d: any) => String(d.plan_id) === String(plan.id))
+        .sort((a: any, b: any) => String(a.due_date).localeCompare(String(b.due_date)));
+      const openDues = dues.filter((d: any) => d.status !== 'paid' && d.status !== 'skipped');
+      const future = openDues
+        .filter((d: any) => String(d.due_date || '').slice(0, 7) > ym)
+        .reduce((s: number, d: any) => s + parseLocaleNumber(d.amount), 0);
+      const next = openDues[0];
+      return {
+        plan,
+        dues,
+        future: Math.round(future * 100) / 100,
+        nextDate: next ? sanitizeDate(next.due_date) : '',
+        nextAmount: next ? parseLocaleNumber(next.amount) : 0,
+        leftCount: openDues.length
+      };
+    });
+  }, [dbPaymentPlans, dbPaymentPlanDues]);
+  const paymentPlanFutureTotal = paymentPlanCards.reduce((s, row) => s + (row.plan.active === false ? 0 : row.future), 0);
 
   const displayBankTermLines = allDecoratedBankLines;
 
@@ -5512,23 +5925,17 @@ export default function App() {
   const processedEmployees = useMemo(() => {
     return (dbEmployees || [])
       .map(emp => {
-        const extra = personnelViewMonths.reduce(
-          (acc, ym) => {
-            const m = employeeManualMovementsForMonth(emp, ym);
-            acc.advanceCut += m.advanceCut;
-            return acc;
-          },
-          { advanceCut: 0 }
-        );
         const openPrim = employeeOpenAlacak(emp)
           .filter(l => l.label === 'Prim' && personnelViewMonths.includes(String(l.date || '').slice(0, 7)))
           .reduce((s, l) => s + l.amount, 0);
         const books = employeeBooksBreakdown(emp);
+        const adv = employeeAdvanceView(emp, filterStartDate && filterEndDate ? personnelViewMonths : null);
         return {
           ...emp,
           baseSalaryNum: cleanNumber(emp.base_salary),
           bonusNum: Math.round(openPrim * 100) / 100,
-          advanceDeduction: extra.advanceCut,
+          openAdvance: adv.openNow,
+          periodAdvance: adv.period,
           netPayable: books.unpaid,
           cariBalance: books.balance,
           booksPaid: books.paid,
@@ -5557,25 +5964,27 @@ export default function App() {
         }
         return empSortOrder === 'asc' ? comp : -comp;
       });
-  }, [dbEmployees, dbAdvances, dbEmployeeTransactions, dbInvoices, empSearchTerm, empSortField, empSortOrder, personnelViewMonths]);
+  }, [dbEmployees, dbAdvances, dbEmployeeTransactions, dbInvoices, empSearchTerm, empSortField, empSortOrder, personnelViewMonths, filterStartDate, filterEndDate]);
 
   // PERSONEL SAYFASI FİNANSAL ÖZET SAYAÇLARI
   const empSummary = useMemo(() => {
     let totalBase = 0;
     let totalBonus = 0;
-    let totalAdv = 0;
+    let totalOpenAdv = 0;
+    let totalPeriodAdv = 0;
     let totalNet = 0;
     let totalDebt = 0;
 
     processedEmployees.forEach(e => {
       totalBase += e.baseSalaryNum;
       totalBonus += e.bonusNum;
-      totalAdv += e.advanceDeduction;
+      totalOpenAdv += e.openAdvance;
+      totalPeriodAdv += e.periodAdvance;
       totalNet += e.netPayable;
       totalDebt += e.carriedOverDebt;
     });
 
-    return { totalBase, totalBonus, totalAdv, totalNet, totalDebt, count: processedEmployees.length };
+    return { totalBase, totalBonus, totalOpenAdv, totalPeriodAdv, totalNet, totalDebt, count: processedEmployees.length };
   }, [processedEmployees]);
     
   const resolveDecoratedBankLines = (lines: typeof bankTermLines) =>
@@ -5986,22 +6395,38 @@ export default function App() {
       const instCount = Math.max(1, parseInt(subPaymentFormData.installmentCount) || 1);
       const isInstallment = subPaymentFormData.actionType === 'installment_advance';
       const singleDeduction = isInstallment ? amt / instCount : amt;
-
-      const { error: invErr } = await supabase.from('invoices').insert([{
-        invoice_no: `AVANS - ${subPaymentFormData.subcontractorName} (${isInstallment ? instCount + ' Taksit' : 'Peşin Avans'})`,
-        direction: 'incoming',
-        category: 'subcontractor_advance_paid',
-        total_amount: amt,
-        issue_date: todayStr,
-        due_date: todayStr,
-        status: 'paid'
-      }]);
-      if (invErr) throw invErr;
+      const fromBank = subPaymentFormData.targetAccount === 'bank';
+      const name = subPaymentFormData.subcontractorName.trim();
+      const kind = isInstallment ? `${instCount} Taksit` : 'Peşin Avans';
+      const sourceTag = fromBank ? ' (Banka)' : ' (Kasa)';
+      const titleFor = (n: number) => `AVANS - ${name} (${kind} · ${todayStr} · ${amt}${n > 1 ? ' · ' + n : ''})${sourceTag}`;
+      let invIns: { data: { id: string } | null; error: { message?: string } | null } = { data: null, error: { message: 'Avans numarası üretilemedi.' } };
+      for (let n = 1; n <= 20; n++) {
+        const row: any = {
+          invoice_no: titleFor(n),
+          direction: 'incoming',
+          category: 'subcontractor_advance_paid',
+          total_amount: amt,
+          issue_date: todayStr,
+          due_date: todayStr,
+          status: 'paid',
+          paid_source: fromBank ? 'bank' : 'cash'
+        };
+        invIns = await supabase.from('invoices').insert([row]).select('id').maybeSingle();
+        if (invIns.error && /paid_source/i.test(invIns.error.message || '')) {
+          const { paid_source: _source, ...fallback } = row;
+          invIns = await supabase.from('invoices').insert([fallback]).select('id').maybeSingle();
+        }
+        if (!invIns.error) break;
+        if (!/unique_invoice_no|duplicate key/i.test(invIns.error.message || '')) break;
+      }
+      if (invIns.error) throw invIns.error;
+      const invoiceId = invIns.data?.id;
 
       const advRow: any = {
         target_type: 'contractor',
-        target_id: subPaymentFormData.subcontractorName,
-        target_name: subPaymentFormData.subcontractorName,
+        target_id: name,
+        target_name: name,
         payment_type: isInstallment ? 'contractor_installment_advance' : 'contractor_advance',
         total_amount: amt,
         total_installments: isInstallment ? instCount : 1,
@@ -6010,7 +6435,7 @@ export default function App() {
         issue_date: todayStr,
         notes: isInstallment 
           ? `Taksit başı düşüm: ${singleDeduction.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL (Kalan: ${instCount - 1} Taksit / ${(amt - singleDeduction).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL)`
-          : 'Peşin avans (Faturadan mahsup edilecek)'
+          : 'Peşin avans. Faturası olmasa da verilir; fatura gelince mahsup edilir.'
       };
       let { error: advErr } = await supabase.from('advance_payments').insert([advRow]);
       if (advErr && /last_applied_month/i.test(advErr.message)) {
@@ -6018,7 +6443,10 @@ export default function App() {
         const retry = await supabase.from('advance_payments').insert([advRow]);
         advErr = retry.error;
       }
-      if (advErr) throw advErr;
+      if (advErr) {
+        if (invoiceId) await supabase.from('invoices').delete().eq('id', invoiceId);
+        throw advErr;
+      }
 
       alert(`Taşeron avansı (${amt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺) başarıyla işlendi ve ${subPaymentFormData.targetAccount === 'bank' ? 'Banka' : 'Kasa'} çıkışı yapıldı!`);
       setIsSubPaymentModalOpen(false);
@@ -6616,6 +7044,8 @@ export default function App() {
       openExtra: books.openExtra,
       paid: books.paid
     });
+    setSinglePayExtraAmount('');
+    setSinglePayExtraNote('');
     setSalaryPayDate(new Date().toISOString().split('T')[0]);
     setIsSingleSalaryPayOpen(true);
   };
@@ -6688,9 +7118,12 @@ export default function App() {
     e.preventDefault();
     if (!isAdmin) return;
     const picked = singlePayLines.filter(l => l.selected && l.amount > 0.009);
-    const amount = Math.round(picked.reduce((s, l) => s + l.amount, 0) * 100) / 100;
-    if (!picked.length || amount <= 0) {
-      alert('Ödenecek en az bir alacak seçin.');
+    const pickedSum = Math.round(picked.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+    const extraAmt = Math.round(parseLocaleNumber(singlePayExtraAmount) * 100) / 100;
+    const extraNote = singlePayExtraNote.trim();
+    const amount = Math.round((pickedSum + (extraAmt > 0 ? extraAmt : 0)) * 100) / 100;
+    if (amount <= 0) {
+      alert('Ödenecek satır seçin veya kısmi tutar yazın.');
       return;
     }
     if (amount > singleSalaryPay.net + 0.05) {
@@ -6699,11 +7132,34 @@ export default function App() {
     }
     const purse = bulkSalarySource === 'cash' ? 'nakit kasadan' : 'bankadan';
     const names = picked.map(l => l.title).join(', ');
-    if (!window.confirm(`${singleSalaryPay.name}\n${picked.length} kalem, ${amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺\n${purse} tek hareket olarak düşecek.\n\n${names}`)) return;
-    const detail = names.slice(0, 180);
-    const kalem = picked.map(l => `${l.key}=${l.amount.toFixed(2)}`).join(',');
+    const lines = [
+      singleSalaryPay.name,
+      picked.length ? `${picked.length} kalem, ${pickedSum.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : '',
+      extraAmt > 0.009 ? `Kısmi: ${extraAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺${extraNote ? ' · ' + extraNote : ''}` : '',
+      `${purse} düşecek.`,
+      names
+    ].filter(Boolean);
+    if (!window.confirm(lines.join('\n'))) return;
+    const rows: { id: any; amount: number; name: string; detail?: string; kalem?: string }[] = [];
+    if (picked.length) {
+      rows.push({
+        id: singleSalaryPay.empId,
+        amount: pickedSum,
+        name: singleSalaryPay.name,
+        detail: names.slice(0, 180),
+        kalem: picked.map(l => `${l.key}=${l.amount.toFixed(2)}`).join(',')
+      });
+    }
+    if (extraAmt > 0.009) {
+      rows.push({
+        id: singleSalaryPay.empId,
+        amount: extraAmt,
+        name: singleSalaryPay.name,
+        detail: (extraNote || 'Kısmi ödeme').slice(0, 180)
+      });
+    }
     try {
-      await insertSalaryPays([{ id: singleSalaryPay.empId, amount, name: singleSalaryPay.name, detail, kalem }]);
+      await insertSalaryPays(rows);
       alert(`Ödeme kaydedildi. ${amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ cariden ve ${purse} düştü.`);
       setIsSingleSalaryPayOpen(false);
       loadPortalData();
@@ -6805,7 +7261,7 @@ export default function App() {
     try {
       const desc = stripExpensePlateTags(
         expenseFormData.companyName
-        || (expenseFormData.category === 'owner_personal' ? 'Şirket dışı harcama' : 'Genel Şirket Masrafı')
+        || (expenseFormData.category === 'owner_personal' ? 'Şahsi harcama' : 'Genel Şirket Masrafı')
       );
       const invNo = stripExpensePlateTags(expenseFormData.invoiceNo);
       const plateKey = cleanPlateKey(expenseFormData.plateNumber);
@@ -6965,6 +7421,261 @@ export default function App() {
     } catch (err: any) {
       alert('Gider kaydetme hatası: ' + err.message);
     }
+  };
+
+  const planBandsFromForm = () => {
+    const bands: PlanBand[] = [];
+    for (const row of planForm.bands) {
+      const fromDate = sanitizeDate(row.fromDate);
+      const amount = parseLocaleNumber(row.amount);
+      const months = Math.floor(parseLocaleNumber(row.months) || 0);
+      if (!fromDate && amount <= 0 && months <= 0) continue;
+      if (!fromDate || amount <= 0 || months < 1) {
+        return { error: 'Her satırda başlangıç tarihi, tutar ve taksit sayısı yazılır.', bands: [] as PlanBand[] };
+      }
+      bands.push({ fromDate, amount, months });
+    }
+    if (!bands.length) return { error: 'En az bir satır gerekli.', bands: [] as PlanBand[] };
+    if (bands.reduce((s, b) => s + b.months, 0) > 120) return { error: 'Toplam 120 taksiti geçemez.', bands: [] as PlanBand[] };
+    return { error: '', bands };
+  };
+
+  const openPaymentPlanEditor = (plan?: any) => {
+    if (!isAdmin) return;
+    if (!plan) {
+      setEditingPlanId(null);
+      setPlanForm(emptyPlanForm());
+      setIsPlanModalOpen(true);
+      return;
+    }
+    const stored = (dbPaymentPlanSteps || [])
+      .filter((s: any) => String(s.plan_id) === String(plan.id))
+      .map((s: any) => ({ fromDate: sanitizeDate(s.from_date), amount: parseLocaleNumber(s.amount) }))
+      .filter((s: AmountStep) => s.fromDate && s.amount > 0)
+      .sort((a: AmountStep, b: AmountStep) => a.fromDate.localeCompare(b.fromDate) || a.amount - b.amount);
+    const firstDue = sanitizeDate(plan.first_due);
+    const bands = bandsFromStored(firstDue, Number(plan.installment_count) || stored.length, stored);
+    setEditingPlanId(String(plan.id));
+    setPlanForm({
+      title: plan.title || '',
+      payee: plan.payee || '',
+      category: plan.category || 'rent_utility',
+      bands: bands.map(b => ({
+        fromDate: b.fromDate,
+        amount: b.amount ? String(b.amount) : '',
+        months: String(b.months || 1)
+      }))
+    });
+    setIsPlanModalOpen(true);
+  };
+
+  const handleSavePaymentPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const title = planForm.title.trim();
+    const built = planBandsFromForm();
+    if (built.error) {
+      alert(built.error);
+      return;
+    }
+    const schedule = scheduleFromBands(built.bands);
+    const firstDue = schedule[0]?.dueDate || '';
+    const count = schedule.length;
+    if (!title || !firstDue || count < 1) {
+      alert('Ad ve en az bir satır gerekli.');
+      return;
+    }
+    const steps: AmountStep[] = schedule.map(row => ({ fromDate: row.dueDate, amount: row.amount }));
+    if (!schedule.length) {
+      alert('Vadeler oluşmadı. İlk vade ve tutarı kontrol edin.');
+      return;
+    }
+    const stepRowsFor = (planId: string) => steps.map(s => ({ plan_id: planId, from_date: s.fromDate, amount: s.amount }));
+    try {
+      if (editingPlanId) {
+        const planUp = await supabase.from('payment_plans').update({
+          title,
+          payee: planForm.payee.trim(),
+          category: planForm.category || 'rent_utility',
+          first_due: firstDue,
+          installment_count: count
+        }).eq('id', editingPlanId);
+        if (planUp.error) throw planUp.error;
+        const stepDel = await supabase.from('payment_plan_steps').delete().eq('plan_id', editingPlanId);
+        if (stepDel.error) throw stepDel.error;
+        const stepIns = await supabase.from('payment_plan_steps').insert(stepRowsFor(editingPlanId));
+        if (stepIns.error) throw stepIns.error;
+        const dues = (dbPaymentPlanDues || []).filter((d: any) => String(d.plan_id) === String(editingPlanId));
+        const keptDates = new Set<string>();
+        let partialKept = 0;
+        let dropped = 0;
+        for (const due of dues) {
+          const dueDate = sanitizeDate(due.due_date);
+          const inv = (dbInvoices || []).find((i: any) => String(i.id) === String(due.invoice_id || ''));
+          const paid = due.status === 'paid' || due.status === 'skipped' || (inv && String(inv.status) === 'paid');
+          if (paid) {
+            if (dueDate) keptDates.add(dueDate);
+            continue;
+          }
+          const row = schedule.find(s => s.dueDate === dueDate);
+          const oldDue = parseLocaleNumber(due.amount);
+          if (inv && String(inv.status) !== 'paid') {
+            const invAmt = parseLocaleNumber(inv.total_amount);
+            if (Math.abs(invAmt - oldDue) > 0.05) {
+              partialKept += 1;
+              if (dueDate) keptDates.add(dueDate);
+              continue;
+            }
+          }
+          if (row && Math.abs(oldDue - row.amount) <= 0.009) {
+            if (dueDate) keptDates.add(dueDate);
+            continue;
+          }
+          if (inv && String(inv.status) !== 'paid') {
+            const invDel = await supabase.from('invoices').delete().eq('id', inv.id);
+            if (invDel.error) throw invDel.error;
+          }
+          const dueDel = await supabase.from('payment_plan_dues').delete().eq('id', due.id);
+          if (dueDel.error) throw dueDel.error;
+          dropped += 1;
+        }
+        const fresh = schedule
+          .filter(row => !keptDates.has(row.dueDate))
+          .map(row => ({
+            plan_id: editingPlanId,
+            due_date: row.dueDate,
+            amount: row.amount,
+            status: 'scheduled'
+          }));
+        if (fresh.length) {
+          const dueIns = await supabase.from('payment_plan_dues').insert(fresh);
+          if (dueIns.error) throw dueIns.error;
+        }
+        setIsPlanModalOpen(false);
+        setEditingPlanId(null);
+        setPlanForm(emptyPlanForm());
+        await loadPortalData();
+        alert(
+          `Plan güncellendi. Vade ve ay sayısı da yazıldı. Ödenmiş aylar durdu.` +
+          (dropped || fresh.length ? `\nÖdenmemiş vadeler yeni listeye çekildi.` : '') +
+          (partialKept ? `\n${partialKept} ayda kısmi ödeme vardı, o satıra dokunulmadı.` : '')
+        );
+        return;
+      }
+      const planIns = await supabase.from('payment_plans').insert({
+        title,
+        payee: planForm.payee.trim(),
+        category: planForm.category || 'rent_utility',
+        first_due: firstDue,
+        installment_count: count,
+        active: true
+      }).select('id').maybeSingle();
+      if (planIns.error) throw planIns.error;
+      const planId = planIns.data?.id;
+      if (!planId) throw new Error('Plan kaydı açılmadı.');
+      const stepIns = await supabase.from('payment_plan_steps').insert(stepRowsFor(planId));
+      if (stepIns.error) throw stepIns.error;
+      const dueRows = schedule.map(row => ({
+        plan_id: planId,
+        due_date: row.dueDate,
+        amount: row.amount,
+        status: 'scheduled'
+      }));
+      const dueIns = await supabase.from('payment_plan_dues').insert(dueRows);
+      if (dueIns.error) throw dueIns.error;
+      setIsPlanModalOpen(false);
+      setEditingPlanId(null);
+      setPlanForm(emptyPlanForm());
+      await loadPortalData();
+      const opened = schedule.filter(row => isDueThisMonthOrEarlier(row.dueDate, new Date().toISOString().split('T')[0]));
+      alert(opened.length
+        ? `Plan yazıldı. ${opened.length} ay ödenecekler listesine eklendi. Sonraki aylar gelecek borçta durur.`
+        : 'Plan yazıldı. Bu ayın listesine henüz düşmez. Vadesi gelince ödeneceklerde görünür.');
+    } catch (err: any) {
+      const msg = String(err?.message || err || '');
+      if (/payment_plan|schema cache|does not exist|relation/i.test(msg)) {
+        alert('Plan tablosu yok. supabase/setup_payment_plans.sql dosyasını SQL Editor’da bir kez çalıştırın.\n' + msg);
+        return;
+      }
+      alert('Plan kaydedilemedi: ' + msg);
+    }
+  };
+
+  const openExpenseFromPlanDue = async (item: any) => {
+    if (!isAdmin) return;
+    const due = (dbPaymentPlanDues || []).find((d: any) => String(d.id) === String(item.planDueId));
+    const plan = due && (dbPaymentPlans || []).find((p: any) => String(p.id) === String(due.plan_id));
+    if (!due || !plan) return;
+    const existing = due.invoice_id
+      ? (dbInvoices || []).find((i: any) => String(i.id) === String(due.invoice_id))
+      : null;
+    const openIt = (inv: any) => {
+      setEditingExpenseId(inv.id);
+      setExpenseFormData({
+        category: inv.category || plan.category || 'rent_utility',
+        companyName: stripExpensePlateTags(inv.invoice_no || item.invoice_no || ''),
+        plateNumber: '',
+        vehicleCharge: '',
+        invoiceNo: '',
+        amount: String(inv.total_amount ?? item.total_amount ?? ''),
+        issueDate: sanitizeDate(inv.issue_date || item.issue_date),
+        dueDate: sanitizeDate(inv.due_date || item.due_date),
+        status: inv.status || 'unpaid',
+        paidSource: 'bank'
+      });
+      setIsGeneralExpenseModalOpen(true);
+    };
+    if (existing) {
+      openIt(existing);
+      return;
+    }
+    const dueDate = sanitizeDate(due.due_date);
+    const amt = parseLocaleNumber(due.amount);
+    const label = yearMonthTrLabel(dueDate.slice(0, 7));
+    const title = uniquifyExpenseTitle(
+      ['Planlı ödeme', plan.title, plan.payee, label].filter(Boolean).join(' · '),
+      dbInvoices,
+      dueDate,
+      amt
+    );
+    const payload: any = {
+      invoice_no: title,
+      direction: 'incoming',
+      category: plan.category || 'rent_utility',
+      total_amount: amt,
+      issue_date: dueDate,
+      due_date: dueDate,
+      status: 'unpaid'
+    };
+    const ins = await supabase.from('invoices').insert([payload]).select('id').maybeSingle();
+    if (ins.error || !ins.data?.id) {
+      alert('Bu ayın taksidi listeye yazılamadı: ' + (ins.error?.message || 'kayıt açılmadı'));
+      return;
+    }
+    const up = await supabase
+      .from('payment_plan_dues')
+      .update({ invoice_id: ins.data.id, status: 'open' })
+      .eq('id', due.id)
+      .is('invoice_id', null)
+      .select('id');
+    if (up.error || !up.data?.length) {
+      await supabase.from('invoices').delete().eq('id', ins.data.id);
+      alert('Bu ayın taksidi bağlanamadı: ' + (up.error?.message || 'vade satırı dolu'));
+      return;
+    }
+    openIt({ ...payload, id: ins.data.id });
+    loadPortalData();
+  };
+
+  const handleStopPaymentPlan = async (plan: any) => {
+    if (!isAdmin) return;
+    if (!window.confirm(`${plan.title} dursun mu?\nAçılmış ödenmemiş aylar listede kalır. Sonraki aylar listeye düşmez.`)) return;
+    const { error } = await supabase.from('payment_plans').update({ active: false }).eq('id', plan.id);
+    if (error) {
+      alert('Plan durdurulamadı: ' + error.message);
+      return;
+    }
+    await loadPortalData();
   };
 
   // PERSONEL CARİ HAREKETİNİ SİL (AVANS / PRİM HATALI GİRİŞ DÜZELTME)
@@ -7701,7 +8412,15 @@ export default function App() {
       let name = rentalFisFileName(r);
       if (used.has(name)) name = name.replace(/\.pdf$/i, `_${used.size}.pdf`);
       used.add(name);
-      zip.file(name, await buildRentalFisPdf({ ...r, totals: r.totals || rentalRowTotals(r) }));
+      const totals = r.totals || rentalRowTotals(r);
+      const stamped = await patchRentalSettlement(r.id, {
+        fis_issued_at: new Date().toISOString(),
+        fis_payable: totals.payable
+      });
+      if (!stamped.error) {
+        setDbRentalSettlements(prev => prev.map((row: any) => row.id === r.id ? { ...row, ...stamped.body } : row));
+      }
+      zip.file(name, await buildRentalFisPdf({ ...r, ...stamped.body, totals }));
     }
     const blob = await zip.generateAsync({ type: 'blob' });
     const folder = `Mutabakat_fisleri_${rentalGroupLabel.replace(/\s+/g, '_')}_${rentalSettlementMonth || 'ay'}.zip`;
@@ -8483,14 +9202,14 @@ export default function App() {
                   className="h-[6.75rem] bg-white p-4 rounded-2xl border border-rose-200 shadow-xs text-left hover:bg-rose-50/50 transition">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-bold text-rose-900 flex items-center gap-1.5">
-                      <AlertCircle className="w-4 h-4 text-rose-600" /> Yaklaşan tedarik borçları
+                      <AlertCircle className="w-4 h-4 text-rose-600" /> Güncel ödemeler
                     </span>
                     <span className="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
                       {alertAnalysis.pendingDebts.length} kayıt
                     </span>
                   </div>
                   <div className="mt-2 flex justify-between items-baseline">
-                    <span className="text-[11px] text-slate-500">Giderlere git</span>
+                    <span className="text-[11px] text-slate-500">Bu ay ve geciken</span>
                     <span className="text-base font-bold text-rose-700 tabular-nums">
                       {alertAnalysis.pendingDebts.reduce((s, i) => s + cleanNumber(i.alertAmount ?? i.total_amount), 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                     </span>
@@ -9954,7 +10673,7 @@ export default function App() {
               Personel & Maaş Yönetimi ({empSummary.count} Personel)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Sayfa tüm dönemle açılır: {personnelPeriodLabel}. Dönem primi yalnız henüz ödenmemiş sefer primidir. Ödenmiş prim hakediş kağıdında durur, bu listede durmaz.
+              Sayfa tüm dönemle açılır: {personnelPeriodLabel}. Güncel avans bugün hâlâ kapanmamış tutardır; bakiye sıfıra veya artıya dönünce eski avans düşer. Taksitte kesilmiş aylar düşer, henüz gelmemiş taksitler kalır. Bir ay seçilince Dönem avansı o ayda alınan avansı ayrıca gösterir.
             </p>
           </div>
           {isAdmin && (
@@ -9997,10 +10716,15 @@ export default function App() {
           </div>
 
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5">
-            <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">{filterStartDate && filterEndDate ? 'Dönem avansı' : 'Avans (tüm dönem)'}</span>
+            <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">Güncel avans</span>
             <span className="text-base font-extrabold text-amber-800 mt-0.5 block">
-              -{empSummary.totalAdv.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+              -{empSummary.totalOpenAdv.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
             </span>
+            {filterStartDate && filterEndDate && (
+              <span className="text-[10px] text-amber-700 mt-1 block">
+                Dönem avansı -{empSummary.totalPeriodAdv.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+              </span>
+            )}
           </div>
 
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5">
@@ -10098,7 +10822,10 @@ export default function App() {
                 </th>
                 <th className="py-3 px-3 text-right">SGK işveren</th>
                 <th className="py-3 px-3 text-right">Açık prim</th>
-                <th className="py-3 px-3 text-right">Dönem avans</th>
+                <th className="py-3 px-3 text-right" title="Bugün hâlâ kapanmamış avans. Bakiye sıfıra veya artıya dönünce eski avans düşer. Taksitte henüz kesilmemiş aylar burada kalır.">Güncel avans</th>
+                {filterStartDate && filterEndDate && (
+                  <th className="py-3 px-3 text-right" title="Seçilen ayda işlenen avans. Sonraki aylarda kapanmış olsa da bu sütunda durur.">Dönem avansı</th>
+                )}
                 <th 
                   className="py-3 px-3 text-right cursor-pointer hover:bg-slate-100 transition group"
                   onClick={() => {
@@ -10152,14 +10879,26 @@ export default function App() {
                   </td>
 
                   <td className="py-3 px-3 text-right">
-                    {emp.advanceDeduction > 0 ? (
+                    {emp.openAdvance > 0 ? (
                       <span className="inline-flex items-center text-xs font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-                        -{emp.advanceDeduction.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                        -{emp.openAdvance.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                       </span>
                     ) : (
                       <span className="text-slate-400">-</span>
                     )}
                   </td>
+
+                  {filterStartDate && filterEndDate && (
+                    <td className="py-3 px-3 text-right">
+                      {emp.periodAdvance > 0 ? (
+                        <span className="inline-flex items-center text-xs font-bold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-md border border-orange-200">
+                          -{emp.periodAdvance.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                  )}
 
                   <td className="py-3 px-3 text-right">
                     <div className="flex flex-col items-end">
@@ -11301,9 +12040,16 @@ export default function App() {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-4 border-b border-slate-100 gap-4">
               <div>
                 <h3 className="font-bold text-lg text-slate-900">Genel Giderler & Tedarikçi Borçları</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Ödenecekler tüm tarihler. Ödenenler ve tümü üstteki döneme bakar.</p>
+                <p className="text-xs text-slate-500 mt-0.5">Aşağıda ödenecekler. Bu ayın planlı taksidi de orada. Sonraki aylar üstte, kapalı.</p>
               </div>
               {isAdmin && (
+                <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openPaymentPlanEditor()}
+                  className="bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 border border-slate-200 shadow-sm transition">
+                  <Calendar className="w-4 h-4" /> Planlı ödeme
+                </button>
                 <button 
                   onClick={() => {
                     setEditingExpenseId(null);
@@ -11324,6 +12070,60 @@ export default function App() {
                   className="bg-[#009fe3] hover:bg-[#0087c2] text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
                   <Plus className="w-4 h-4" /> Yeni Gider / Fatura Ekle
                 </button>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70">
+              <button
+                type="button"
+                onClick={() => setFuturePlansOpen(open => !open)}
+                className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left"
+              >
+                <span className="text-xs font-bold text-amber-950">Gelecek borçlar</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-sm font-extrabold text-amber-900 tabular-nums">
+                    {paymentPlanFutureTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                  </span>
+                  <ChevronRight className={`w-4 h-4 text-amber-800 transition ${futurePlansOpen ? 'rotate-90' : ''}`} />
+                </span>
+              </button>
+              {futurePlansOpen && (
+              <div className="px-3 pb-3 space-y-2">
+              <p className="text-[11px] text-amber-900/80">Bu ayın taksidi aşağıdaki ödeneceklerde. Buradaki toplam sonraki aylardır. Kasaya yazılmaz.</p>
+              {paymentPlanCards.length === 0 && (
+                <p className="text-[11px] text-slate-500">Henüz plan yok. Planlı ödeme ile kira veya kredi bir kez yazılır.</p>
+              )}
+              {paymentPlanCards.map(row => (
+                <div key={row.plan.id} className="bg-white border border-amber-100 rounded-lg px-3 py-2 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {row.plan.title}
+                        {row.plan.active === false && <span className="ml-2 text-[10px] font-bold text-slate-500">Durdu</span>}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {row.plan.payee || 'Kime yazılmadı'}
+                        {row.nextDate ? ` · sıradaki ${formatDateTR(row.nextDate)} · ${row.nextAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : ' · kalan vade yok'}
+                        {` · ${row.leftCount} ay`}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-bold uppercase text-amber-800">Sonraki aylar</p>
+                      <p className="text-sm font-bold text-slate-800 tabular-nums">{(row.plan.active === false ? 0 : row.future).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</p>
+                    </div>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => openPaymentPlanEditor(row.plan)} className="text-[11px] font-bold text-blue-700 px-2 py-1 rounded border border-blue-200 hover:bg-blue-50">Düzenle</button>
+                      {row.plan.active !== false && (
+                        <button type="button" onClick={() => handleStopPaymentPlan(row.plan)} className="text-[11px] font-bold text-slate-600 px-2 py-1 rounded border border-slate-200 hover:bg-slate-50">Durdur</button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+              </div>
               )}
             </div>
 
@@ -11350,11 +12150,12 @@ export default function App() {
                 <option value="hamaliye_labor">Hamaliye / Harcırah / İşçilik</option>
                 <option value="office_expense">Ofis & Kırtasiye</option>
                 <option value="rent_utility">Kira, elektrik, su</option>
+                <option value="loan_installment">Kredi / leasing</option>
                 <option value="software_telecom">Yazılım / bilişim</option>
                 <option value="advocate_consulting">Avukat / danışmanlık</option>
                 <option value="cargo_stationery">Kargo / noter</option>
                 <option value="general_expense">Genel şirket masrafı</option>
-                <option value="owner_personal">Şirket dışı harcama</option>
+                <option value="owner_personal">Şahsi harcama</option>
                 <option value="maintenance">Tamir / bakım</option>
                 <option value="tires">Lastik / yedek parça</option>
                 <option value="general_fuel">Akaryakıt</option>
@@ -11444,7 +12245,7 @@ export default function App() {
                       </td>
                       {isAdmin && (
                         <td className="py-3 px-4 text-center space-x-2">
-                          {item.status !== 'paid' && (
+                          {item.status !== 'paid' && !item.fromPlan && (
                             <button
                               type="button"
                               onClick={() => handlePartialPayGeneralExpense(item)}
@@ -11456,6 +12257,10 @@ export default function App() {
                           )}
                           <button 
                             onClick={() => {
+                              if (item.fromPlan) {
+                                openExpenseFromPlanDue(item);
+                                return;
+                              }
                               setEditingExpenseId(item.id);
                               const tagged = lastExpensePlateTag(item.invoice_no);
                               const veh = (dbVehicles || []).find((v: any) => cleanPlateKey(v.plate_number) === tagged);
@@ -11476,6 +12281,7 @@ export default function App() {
                             className="p-1.5 text-blue-600 hover:bg-blue-50 rounded transition" title="Düzenle">
                             <Edit2 className="w-4 h-4" />
                           </button>
+                          {!item.fromPlan && (
                           <button 
                             onClick={async () => {
                               if (window.confirm(`${item.invoice_no} kaydını silmek istiyor musunuz?`)) {
@@ -11486,6 +12292,7 @@ export default function App() {
                             className="p-1.5 text-rose-600 hover:bg-rose-50 rounded transition" title="Sil">
                             <Trash2 className="w-4 h-4" />
                           </button>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -12364,6 +13171,126 @@ export default function App() {
         </div>
       )}
 
+      {isPlanModalOpen && (() => {
+        const preview = scheduleFromBands(planForm.bands.map(row => ({
+          fromDate: sanitizeDate(row.fromDate),
+          amount: parseLocaleNumber(row.amount),
+          months: Math.floor(parseLocaleNumber(row.months) || 0)
+        })));
+        const ym = new Date().toISOString().split('T')[0].slice(0, 7);
+        const openNow = preview.filter(r => r.dueDate.slice(0, 7) <= ym);
+        const later = preview.filter(r => r.dueDate.slice(0, 7) > ym);
+        const sumRows = (rows: { amount: number }[]) => rows.reduce((s, r) => s + r.amount, 0);
+        const setBand = (idx: number, patch: { fromDate?: string; amount?: string; months?: string }) => {
+          const bands = planForm.bands.map((row, i) => i === idx ? { ...row, ...patch } : row);
+          setPlanForm({ ...planForm, bands });
+        };
+        const nextBandDate = () => {
+          const last = [...planForm.bands].reverse().find(row => sanitizeDate(row.fromDate));
+          if (!last) return '';
+          const made = scheduleFromBands([{
+            fromDate: sanitizeDate(last.fromDate),
+            amount: parseLocaleNumber(last.amount) || 1,
+            months: Math.max(1, Math.floor(parseLocaleNumber(last.months) || 1))
+          }]);
+          const end = made[made.length - 1]?.dueDate || sanitizeDate(last.fromDate);
+          const m = String(end).match(/^(\d{4}-\d{2})-(\d{2})/);
+          if (!m) return '';
+          const [y, mo] = m[1].split('-').map(Number);
+          const dt = new Date(y, mo - 1 + 1, 1);
+          const ymNext = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+          const day = Number(m[2]);
+          const lastDay = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+          return `${ymNext}-${String(Math.min(day, lastDay)).padStart(2, '0')}`;
+        };
+        return (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => { setIsPlanModalOpen(false); setEditingPlanId(null); })}>
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto" onMouseDown={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center border-b pb-3">
+              <h3 className="font-bold text-slate-800">{editingPlanId ? 'Planı düzenle' : 'Planlı ödeme'}</h3>
+              <button type="button" onClick={() => { setIsPlanModalOpen(false); setEditingPlanId(null); }} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleSavePaymentPlan} className="mt-4 space-y-3 text-xs">
+              <p className="text-[11px] text-slate-500">{editingPlanId ? 'Plan satırlardan okunur. Bir satırı değiştirmek diğerini silmez. Ödenmiş aylar durur.' : 'Ay açılınca o ayın taksidi ödenecekler listesine düşer. Sonraki aylar yalnız gelecek borçta durur. Ödeyince kasadan düşer.'}</p>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ad</label>
+                <PortalInput value={planForm.title} onChange={e => setPlanForm({ ...planForm, title: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" placeholder="Depo kirası" required />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Kime</label>
+                <PortalInput value={planForm.payee} onChange={e => setPlanForm({ ...planForm, payee: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg" placeholder="Ev sahibi" />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tür</label>
+                <select value={planForm.category} onChange={e => setPlanForm({ ...planForm, category: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                  <option value="rent_utility">Kira, elektrik, su</option>
+                  <option value="loan_installment">Kredi / leasing</option>
+                  <option value="software_telecom">Yazılım / bilişim</option>
+                  <option value="taxes_sgk">Vergi / SGK</option>
+                  <option value="general_expense">Genel şirket masrafı</option>
+                  <option value="owner_personal">Şahsi harcama</option>
+                </select>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Taksit satırları</span>
+                  <button
+                    type="button"
+                    onClick={() => setPlanForm({ ...planForm, bands: [...planForm.bands, { fromDate: nextBandDate(), amount: '', months: '1' }] })}
+                    className="text-[11px] font-bold text-blue-700"
+                  >
+                    Satır ekle
+                  </button>
+                </div>
+                <div className="grid grid-cols-[1.3fr_1fr_4.5rem_auto] gap-2 text-[10px] font-semibold text-slate-500">
+                  <span>Başlangıç tarihi</span>
+                  <span>Tutar</span>
+                  <span>Taksit</span>
+                  <span />
+                </div>
+                {planForm.bands.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-[1.3fr_1fr_4.5rem_auto] gap-2">
+                    <input type="date" value={row.fromDate} onChange={e => setBand(idx, { fromDate: e.target.value })} className="px-2 py-2 border border-slate-200 rounded-lg bg-white" />
+                    <PortalInput value={row.amount} onChange={e => setBand(idx, { amount: e.target.value })} className="px-2 py-2 border border-slate-200 rounded-lg font-bold" placeholder="250000" />
+                    <PortalInput value={row.months} onChange={e => setBand(idx, { months: e.target.value })} className="px-2 py-2 border border-slate-200 rounded-lg" placeholder="1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (planForm.bands.length < 2) return;
+                        setPlanForm({ ...planForm, bands: planForm.bands.filter((_, i) => i !== idx) });
+                      }}
+                      className="text-slate-400 px-2"
+                    >
+                      Sil
+                    </button>
+                  </div>
+                ))}
+                <p className="text-[10px] text-slate-400">Her satır kendi tarihinden başlar ve yazdığınız taksit kadar sürer. Örnek: 27.12.2026, 250000, 1 taksit. Sonra 27.01.2027, 300000, 8 taksit. Sonra 27.09.2027, 175000, 2 taksit.</p>
+              </div>
+              {preview.length > 0 && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1">
+                  <p className="font-bold text-slate-700">Bu ay listeye düşecek: {sumRows(openNow).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ · {openNow.length} ay</p>
+                  <p className="font-bold text-amber-800">Gelecek borç: {sumRows(later).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ · {later.length} ay</p>
+                  <div className="max-h-36 overflow-y-auto mt-2 space-y-0.5">
+                    {preview.map(row => (
+                      <div key={row.dueDate} className="flex justify-between text-[11px] text-slate-600">
+                        <span>{formatDateTR(row.dueDate)}</span>
+                        <span className="tabular-nums">{row.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="pt-2 flex gap-3">
+                <button type="button" onClick={() => { setIsPlanModalOpen(false); setEditingPlanId(null); }} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
+                <button type="submit" className="w-1/2 py-2 rounded-lg bg-blue-600 text-white font-medium">Planı kaydet</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        );
+      })()}
+
       {/* MODAL: GENEL GİDER EKLE & DÜZENLE */}
       {isGeneralExpenseModalOpen && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => setIsGeneralExpenseModalOpen(false))}>
@@ -12383,6 +13310,7 @@ export default function App() {
             <optgroup label="🏢 Genel Şirket & Ofis Giderleri">
               <option value="office_expense">Ofis & Kırtasiye Masrafları</option>
               <option value="rent_utility">Kira, Elektrik, Su, Doğalgaz</option>
+              <option value="loan_installment">Kredi / leasing</option>
               <option value="software_telecom">Yazılım, Bilişim & Araç Takip (Arvento vb.)</option>
               <option value="advocate_consulting">Avukat / Hukuk & Danışmanlık</option>
               <option value="cargo_stationery">Kargo, Noter & Resmi Evrak</option>
@@ -12392,7 +13320,7 @@ export default function App() {
             </optgroup>
 
             <optgroup label="🏠 Şirket Dışı Harcamalar">
-              <option value="owner_personal">Şirket dışı harcama</option>
+              <option value="owner_personal">Şahsi harcama</option>
             </optgroup>
 
             <optgroup label="🚚 Filo & Araç Giderleri">
@@ -13074,6 +14002,8 @@ export default function App() {
       {isSingleSalaryPayOpen && (() => {
         const picked = singlePayLines.filter(l => l.selected);
         const pickedSum = Math.round(picked.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const extraAmt = Math.round(parseLocaleNumber(singlePayExtraAmount) * 100) / 100;
+        const payTotal = Math.round((pickedSum + (extraAmt > 0 ? extraAmt : 0)) * 100) / 100;
         const allOn = singlePayLines.length > 0 && singlePayLines.every(l => l.selected);
         return (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => setIsSingleSalaryPayOpen(false))}>
@@ -13118,8 +14048,41 @@ export default function App() {
               ))}
             </div>
             <div className="flex items-center justify-between bg-slate-50 rounded-xl px-3 py-2">
-              <span className="text-xs font-semibold text-slate-600">Seçilen toplam</span>
+              <span className="text-xs font-semibold text-slate-600">Seçilen satırlar</span>
               <span className="font-black text-emerald-800">{pickedSum.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-3 py-3 space-y-2">
+              <div>
+                <span className="text-xs font-bold text-slate-800 block">Kısmi ödeme</span>
+                <span className="text-[10px] text-slate-500">Satırlardan bağımsız. Tutar, seçilen tarihte banka veya kasa hareketine yazılır. Düzenle ekranındaki maaş ve prim satırları değişmez.</span>
+              </div>
+              <label className="block">
+                <span className="text-[10px] font-bold text-slate-500">Açıklama</span>
+                <PortalInput
+                  value={singlePayExtraNote}
+                  onChange={e => setSinglePayExtraNote(e.target.value)}
+                  placeholder="Örn: Kasım hakedişinden kısmi"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-bold text-slate-500">Ödenecek tutar</span>
+                <PortalInput
+                  value={singlePayExtraAmount}
+                  onChange={e => setSinglePayExtraAmount(e.target.value)}
+                  onBlur={e => {
+                    const raw = e.target.value;
+                    setSinglePayExtraAmount(String(raw).trim() === '' ? '' : moneyInputValue(parseLocaleNumber(raw)));
+                  }}
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-bold text-right"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-between bg-emerald-50 rounded-xl px-3 py-2">
+              <span className="text-xs font-semibold text-emerald-900">Ödenecek</span>
+              <span className="font-black text-emerald-800">{payTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1 text-xs">Tarih</label>
@@ -13131,7 +14094,7 @@ export default function App() {
             </div>
             <div className="flex gap-3 pt-1">
               <button type="button" onClick={() => setIsSingleSalaryPayOpen(false)} className="w-1/2 py-2 rounded-lg border border-slate-200 text-xs">İptal</button>
-              <button type="submit" disabled={pickedSum <= 0} className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-bold text-xs disabled:opacity-40">Öde</button>
+              <button type="submit" disabled={payTotal <= 0} className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-bold text-xs disabled:opacity-40">Öde</button>
             </div>
           </form>
         </div>
@@ -14209,7 +15172,17 @@ export default function App() {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={async () => downloadBlob(await buildRentalFisPdf({ ...r, totals: t }), rentalFisFileName(r))}
+                    onClick={async () => {
+                      const stamped = await patchRentalSettlement(r.id, {
+                        fis_issued_at: new Date().toISOString(),
+                        fis_payable: t.payable
+                      });
+                      if (!stamped.error) {
+                        setDbRentalSettlements(prev => prev.map((row: any) => row.id === r.id ? { ...row, ...stamped.body } : row));
+                        setRentalReportRow((prev: any) => prev && prev.id === r.id ? { ...prev, ...stamped.body, totals: t } : prev);
+                      }
+                      downloadBlob(await buildRentalFisPdf({ ...r, ...stamped.body, totals: t }), rentalFisFileName(r));
+                    }}
                     className="flex-1 py-2 rounded-lg bg-slate-800 text-white text-xs font-bold"
                   >
                     PDF indir

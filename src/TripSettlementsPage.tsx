@@ -13,6 +13,8 @@ import {
   type FiloDepotId
 } from './tripFilo';
 import { rentalPlateKey } from './rentalMath';
+import { calendarYm, sourceFollowsPlate, tripOwnerCutoffYm } from './incomingHakedis';
+import { previousMonthInvoicesOpen } from './plateSourceMonth';
 import { formatPlateDisplay } from './aracFilo';
 
 type Props = {
@@ -321,7 +323,8 @@ export default function TripSettlementsPage({
       const { error: rowErr } = await supabase
         .from('trip_settlements')
         .update({ plate, driver: payload.driver, contractor_name, depot: payload.depot })
-        .in('plate', plateKeys);
+        .in('plate', plateKeys)
+        .gte('year_month', sourceFollowsPlate(tripOwnerCutoffYm(), new Date(), await previousMonthInvoicesOpen()) ? tripOwnerCutoffYm() : calendarYm());
       if (rowErr) {
         setBusy(false);
         alert('Plaka tanımı değişti ama aylık satırlar güncellenemedi: ' + rowErr.message);

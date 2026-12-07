@@ -16,6 +16,8 @@ import {
 } from './aracFilo';
 import { filoDepotLabel, isFiloSharedDepot, mergeFiloDepots, type FiloDepot } from './tripFilo';
 import { RENTAL_WORK_GROUPS } from './rentalMath';
+import { calendarYm, sourceFollowsPlate, tripOwnerCutoffYm } from './incomingHakedis';
+import { previousMonthInvoicesOpen } from './plateSourceMonth';
 
 type Props = {
   vehicles: any[];
@@ -380,6 +382,22 @@ export default function AracFilosuPage({
         : supabase.from('trip_fleet_plates').insert([payload]);
       const { error } = await q;
       if (error) return error.message;
+    }
+    const owner = contractor.trim();
+    if (owner && key) {
+      const { data: openRows, error: openErr } = await supabase
+        .from('trip_settlements')
+        .select('id, plate, contractor_name, year_month')
+        .gte('year_month', sourceFollowsPlate(tripOwnerCutoffYm(), new Date(), await previousMonthInvoicesOpen()) ? tripOwnerCutoffYm() : calendarYm());
+      if (openErr) return openErr.message;
+      const ids = (openRows || [])
+        .filter((r: any) => plateKeyArac(r.plate) === key && String(r.contractor_name || '').trim() !== owner)
+        .map((r: any) => r.id)
+        .filter(Boolean);
+      for (let i = 0; i < ids.length; i += 80) {
+        const { error: rowErr } = await supabase.from('trip_settlements').update({ contractor_name: owner }).in('id', ids.slice(i, i + 80));
+        if (rowErr) return rowErr.message;
+      }
     }
     return null;
   };
