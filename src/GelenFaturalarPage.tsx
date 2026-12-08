@@ -137,16 +137,24 @@ export default function GelenFaturalarPage({
     cardPhone: ''
   });
 
+  const partyPassive = (name: string) =>
+    (subcontractors || []).some((s: any) => s.is_active === false && (
+      contractorRecordsMatch(String(name || ''), String(s.name || '')) ||
+      contractorRecordsMatch(String(name || ''), String(s.company_name || ''))
+    ));
+
   const cards = useMemo(
-    () => [...(subcontractors || [])].sort((a, b) =>
-      String(a.name || a.company_name || '').localeCompare(String(b.name || b.company_name || ''), 'tr')
-    ),
+    () => [...(subcontractors || [])]
+      .filter((s: any) => s.is_active !== false)
+      .sort((a, b) =>
+        String(a.name || a.company_name || '').localeCompare(String(b.name || b.company_name || ''), 'tr')
+      ),
     [subcontractors]
   );
 
   const pending = useMemo(
-    () => (rows || []).filter((r: any) => r.status !== 'posted' && String(r.year_month || '').slice(0, 7) === ym),
-    [rows, ym]
+    () => (rows || []).filter((r: any) => r.status !== 'posted' && String(r.year_month || '').slice(0, 7) === ym && !partyPassive(r.contractor_name)),
+    [rows, ym, subcontractors]
   );
   const posted = useMemo(
     () => (rows || []).filter((r: any) => r.status === 'posted' && String(r.year_month || '').slice(0, 7) === ym),
@@ -552,7 +560,13 @@ export default function GelenFaturalarPage({
     () => missingInvoiceGaps(ym, rentals, trips, plates, plateRentals, rows, fleetVehicles, visitUnits, followPlate),
     [ym, rentals, trips, plates, plateRentals, rows, fleetVehicles, visitUnits, followPlate]
   );
-  const invoiceGaps = invoiceGapReport.groups;
+  const invoiceGaps = useMemo(
+    () => invoiceGapReport.groups.map(g => ({
+      ...g,
+      rows: g.rows.filter(r => !partyPassive(r.name))
+    })),
+    [invoiceGapReport, subcontractors]
+  );
 
   const pendingView = useMemo(() => {
     const t = q.trim().toLocaleLowerCase('tr-TR');

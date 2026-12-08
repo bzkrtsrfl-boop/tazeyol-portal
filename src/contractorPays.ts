@@ -183,8 +183,10 @@ export function normalizeSeptWavePays(
   }
 
   const overpay = octP.find(p => p.amount > half + 0.51);
-  if (overpay) {
+  const octoberAlsoHasHalf = octP.some(p => closeAmt(p.amount, half));
+  if (overpay && !octoberAlsoHasHalf) {
     const remainder = r2(Math.max(0, septTotal - overpay.amount));
+    if (remainder > 0.01 && !closeAmt(remainder, half)) term2 = remainder;
     const dupNov = novP.find(p => closeAmt(p.amount, overpay.amount) || isTaksitDusum(p.desc));
     if (dupNov && remainder > 0.01) {
       wave = wave.filter(p => p !== dupNov).concat([{
@@ -236,8 +238,11 @@ export function normalizeSeptWavePays(
   octP = wave.filter(p => day(p) <= '2026-10-31');
   novP = wave.filter(p => day(p) >= '2026-11-01');
   if (octP.length && novP.length) {
+    const secondIsLeftover = !!(overpay && !octoberAlsoHasHalf && !closeAmt(term2, half));
     const allowed = (n: number) =>
-      closeAmt(n, half) || closeAmt(n, term1) || closeAmt(n, term2) || closeAmt(n, septTotal);
+      secondIsLeftover
+        ? (closeAmt(n, term2) || closeAmt(n, septTotal))
+        : (closeAmt(n, half) || closeAmt(n, term1) || closeAmt(n, term2) || closeAmt(n, septTotal));
     wave = wave.map(p => {
       if (day(p) < '2026-11-01' || allowed(p.amount)) return p;
       return { ...p, amount: term2, type: 'bank', desc: 'ÖDEME - Banka talimatı (2 nci)' };

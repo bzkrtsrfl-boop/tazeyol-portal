@@ -426,13 +426,25 @@ export function missingInvoiceGaps(
   const universe = collectUniverse(rentals, trips, plates, plateRentals, (fleetVehicles || []).map((v: any) => String(v?.contractor_name || '')));
 
   const sourceNames: string[] = [];
+  const rowAliases = new Map<string, Set<string>>();
+  const rememberAlias = (liveName: string, rowName: string) => {
+    if (!live || !liveName || !rowName) return;
+    if (normalizeContractorKey(liveName) === normalizeContractorKey(rowName)) return;
+    const key = normalizeContractorKey(liveName);
+    const set = rowAliases.get(key) || new Set<string>();
+    set.add(rowName);
+    rowAliases.set(key, set);
+  };
   (rentals || []).forEach((r: any) => {
     if (String(r.year_month || '').slice(0, 7) !== ym) return;
     if (issuedPayable(r, fleetVehicles, visitUnits) < 0.009) return;
     const rowName = String(r.contractor_name || '').trim();
     const cardName = liveFiloOwnerName(r.plate, plates, fleetVehicles);
     const n = live ? (cardName || rowName) : rowName;
-    if (n && !isOwnCompanyName(n)) sourceNames.push(n);
+    if (n && !isOwnCompanyName(n)) {
+      sourceNames.push(n);
+      rememberAlias(n, rowName);
+    }
   });
   (trips || []).forEach((t: any) => {
     if (String(t.year_month || '').slice(0, 7) !== ym) return;
@@ -440,7 +452,10 @@ export function missingInvoiceGaps(
     const rowName = String(t.contractor_name || '').trim();
     const cardName = liveFiloOwnerName(t.plate, plates, fleetVehicles);
     const n = live ? (cardName || rowName) : (rowName || cardName);
-    if (n && !isOwnCompanyName(n)) sourceNames.push(n);
+    if (n && !isOwnCompanyName(n)) {
+      sourceNames.push(n);
+      rememberAlias(n, rowName);
+    }
   });
 
   const parties: string[][] = [];
@@ -455,6 +470,14 @@ export function missingInvoiceGaps(
   const buckets = new Map<string, InvoiceGapRow[]>();
 
   parties.forEach(names => {
+    const invoiceNames = [...names];
+    names.forEach(n => {
+      const extra = rowAliases.get(normalizeContractorKey(n));
+      if (!extra) return;
+      extra.forEach(alias => {
+        if (!invoiceNames.some(x => normalizeContractorKey(x) === normalizeContractorKey(alias))) invoiceNames.push(alias);
+      });
+    });
     const exp = expectedHakedisForName(names, ym, rentals, trips, plates, plateRentals, fleetVehicles, visitUnits, live);
     const atoms: GapAtom[] = [];
     const groupAmount = new Map<string, { label: string; amount: number }>();
@@ -483,7 +506,7 @@ export function missingInvoiceGaps(
     if (!atoms.length) return;
 
     const mine = invoices
-      .filter((r: any) => anyPartyMatch(names, String(r.contractor_name || ''), universe))
+      .filter((r: any) => anyPartyMatch(invoiceNames, String(r.contractor_name || ''), universe))
       .map((r: any) => ({ gross: Number(r.gross_amount) || 0, used: false }))
       .filter(r => r.gross > 0.009)
       .sort((a, b) => b.gross - a.gross);

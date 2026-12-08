@@ -3133,84 +3133,93 @@ export default function App() {
     setIsCreditCardModalOpen(true);
   };
 
-  // Kredi Kartı Ödemesi Yap (Tamamı, asgari veya kısmi)
-  const handlePayCreditCard = async (card: any, type: 'full' | 'min' | 'partial') => {
+  const localIsoDate = (d = new Date()) => {
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+  const [cardPayOpen, setCardPayOpen] = useState<null | { card: any; amount: string; date: string; cutStatement: boolean }>(null);
+
+  const openCardPay = (card: any, type: 'full' | 'min' | 'partial') => {
     if (!isAdmin) return;
     const fullAmt = cleanNumber(card.statement_amount);
     const minAmt = cleanNumber(card.min_payment_amount);
-    let payAmt = type === 'full' ? fullAmt : type === 'min' ? minAmt : 0;
-    if (type === 'partial') {
-      const rawPay = window.prompt(
-        `${card.card_name}\nKalan ekstre: ${fullAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`
-        + (minAmt > 0 ? `\nAsgari: ${minAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : '')
-        + `\n\nBu sefer kasadan çıkacak tutar:`,
-        minAmt > 0 && minAmt < fullAmt ? String(minAmt) : ''
-      );
-      if (rawPay === null) return;
-      payAmt = cleanNumber(rawPay);
-      if (payAmt <= 0) {
-        alert('Kısmi tutar 0 olamaz.');
-        return;
-      }
-      if (payAmt > fullAmt + 0.009) {
-        alert(`Tutar kalan ekstreden büyük olamaz (${fullAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺).`);
-        return;
-      }
-    }
+    const preset = type === 'min' && minAmt > 0 ? minAmt : type === 'partial' && minAmt > 0 && minAmt < fullAmt ? minAmt : fullAmt;
+    setCardPayOpen({
+      card,
+      amount: preset > 0 ? String(preset).replace('.', ',') : '',
+      date: localIsoDate(),
+      cutStatement: true
+    });
+  };
 
-    if (payAmt <= 0) {
-      alert('Ödenecek geçerli bir borç tutarı bulunmuyor.');
+  const saveCardPayment = async () => {
+    if (!cardPayOpen || !isAdmin) return;
+    const card = cardPayOpen.card;
+    const fullAmt = cleanNumber(card.statement_amount);
+    const minAmt = cleanNumber(card.min_payment_amount);
+    const payAmt = Math.round(cleanNumber(cardPayOpen.amount) * 100) / 100;
+    const payDate = String(cardPayOpen.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
+      alert('Ödeme tarihini seçin.');
       return;
     }
-
-    const typeLabel = type === 'full' ? 'Tamamını' : type === 'min' ? 'Asgari Tutarını' : 'Kısmi';
-    const isPersonal = card.card_kind === 'personal' || /şahsi|sahsi|kişisel|kisisel/i.test(String(card.card_name || ''));
-    let cashAmt = payAmt;
-    if (isPersonal) {
-      const raw = window.prompt(
-        `${card.card_name} şahsi kart.\nEkstre ödemesi: ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺\n\nŞirket kasasından düşülecek tutar (şahsi harcama 0 yazın):`,
-        '0'
-      );
-      if (raw === null) return;
-      cashAmt = Math.max(0, cleanNumber(raw));
+    if (payAmt <= 0) {
+      alert('Ödeme tutarı 0 olamaz. Kasadan çıkan, ödenen tutardır.');
+      return;
     }
-    const confirmMsg = isPersonal
-      ? `${card.card_name}\nEkstre: ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ kapanacak.\nKasadan düşecek: ${cashAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`
-      : `${card.card_name} (${card.bank_name})\n${typeLabel}: ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ kasadan düşecek.`;
-    if (!window.confirm(confirmMsg)) return;
+    if (cardPayOpen.cutStatement && payAmt > fullAmt + 0.009) {
+      alert(`Tutar kalan ekstreden büyük (${fullAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺). Ekstre zaten düşüldüyse “kalan ekstreden de düş”ü kapatın.`);
+      return;
+    }
+    const last4 = String(card.last_four_digits || '').replace(/\D/g, '').slice(-4);
+    const amtLabel = payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const dateLabel = `${payDate.slice(8, 10)}.${payDate.slice(5, 7)}.${payDate.slice(0, 4)}`;
+    const remainingAmt = cardPayOpen.cutStatement ? Math.max(0, Math.round((fullAmt - payAmt) * 100) / 100) : fullAmt;
+    const minCleared = cardPayOpen.cutStatement && (payAmt + 0.009 >= minAmt || payAmt + 0.009 >= fullAmt);
+    const remainingMin = !cardPayOpen.cutStatement ? minAmt : (minCleared ? 0 : Math.max(0, Math.round((minAmt - payAmt) * 100) / 100));
+    const leftLabel = remainingAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (!window.confirm(`${card.card_name} ****${last4}\n${dateLabel} tarihinde kasadan ${amtLabel} ₺ çıkacak.${cardPayOpen.cutStatement ? `\nKalan ekstre ${leftLabel} ₺ olacak.` : '\nEkstre tutarına dokunulmayacak.'}`)) return;
 
+    const restoreCard = async () => {
+      await supabase.from('credit_cards').update({
+        statement_amount: card.statement_amount,
+        min_payment_amount: card.min_payment_amount
+      }).eq('id', card.id);
+    };
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
-      const remainingAmt = Math.max(0, fullAmt - payAmt);
-      const minPaid = type === 'full' || type === 'min' || payAmt + 0.009 >= minAmt || payAmt + 0.009 >= fullAmt;
-      const remainingMin = minPaid ? 0 : Math.max(0, minAmt - payAmt);
-
-      const { error: cardErr } = await supabase
-        .from('credit_cards')
-        .update({
+      if (cardPayOpen.cutStatement) {
+        const { error: cardErr } = await supabase.from('credit_cards').update({
           statement_amount: remainingAmt,
           min_payment_amount: remainingMin
-        })
-        .eq('id', card.id);
-
-      if (cardErr) throw cardErr;
-
-      if (cashAmt > 0) {
-      await supabase.from('invoices').insert([{
-          invoice_no: `KART ÖDEME - ${card.card_name} ****${String(card.last_four_digits || '').replace(/\D/g, '').slice(-4)} [${card.bank_name}] nakit ödeme yapıldı (${typeLabel})`,
-        direction: 'incoming',
-        category: 'credit_card_payment',
-          total_amount: cashAmt,
-        issue_date: todayStr,
-        due_date: todayStr,
-        status: 'paid'
-      }]);
+        }).eq('id', card.id);
+        if (cardErr) throw cardErr;
       }
-
-      alert(`Kart ekstresi güncellendi.${cashAmt > 0 ? ` Kasadan ${cashAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ düşüldü.` : ' Kasaya dokunulmadı (şahsi).'}${remainingAmt > 0 ? `\nKalan ekstre: ${remainingAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : ''}`);
+      const baseTitle = `KART ÖDEME - ${card.card_name} ****${last4} (${payDate} · ${amtLabel})`;
+      let invErr: { message?: string } | null = null;
+      for (let n = 1; n <= 8; n++) {
+        const invoice_no = n === 1 ? baseTitle : `KART ÖDEME - ${card.card_name} ****${last4} (${payDate} · ${amtLabel} · ${n})`;
+        const ins = await supabase.from('invoices').insert([{
+          invoice_no,
+          direction: 'incoming',
+          category: 'credit_card_payment',
+          total_amount: payAmt,
+          issue_date: payDate,
+          due_date: payDate,
+          status: 'paid'
+        }]);
+        invErr = ins.error;
+        if (!invErr) break;
+        if (!/unique|duplicate/i.test(String(invErr.message || ''))) break;
+      }
+      if (invErr) {
+        if (cardPayOpen.cutStatement) await restoreCard();
+        throw invErr;
+      }
+      alert(`Kasadan ${amtLabel} ₺ düşüldü.${cardPayOpen.cutStatement && remainingAmt > 0.009 ? ` Kalan ekstre ${leftLabel} ₺.` : ''}`);
+      setCardPayOpen(null);
       loadPortalData();
     } catch (err: any) {
-      alert('Kart ödeme hatası: ' + err.message);
+      alert('Kart ödeme hatası: ' + (err.message || err));
     }
   };
 
@@ -3277,9 +3286,11 @@ export default function App() {
     name: '',
     iban: '',
     phone: '',
-    tax_no: ''
+    tax_no: '',
+    is_active: true
   });
   const [subInfoSearchTerm, setSubInfoSearchTerm] = useState('');
+  const [subIbanSort, setSubIbanSort] = useState<ColumnSort>({ field: 'name', dir: 'asc' });
 
   // BANKA TALİMATI: fatura + vade satırı seçimi
   const [bankSelectedLines, setBankSelectedLines] = useState<{ [key: string]: boolean }>({});
@@ -3438,10 +3449,26 @@ export default function App() {
     title: ''
   });
 
+  const subCardActive = (s: any) => s?.is_active !== false;
+  const activeSubcontractors = useMemo(
+    () => (dbSubcontractors || []).filter(subCardActive),
+    [dbSubcontractors]
+  );
+  const contractorOnPassiveCard = (name: string) => {
+    const n = String(name || '').trim();
+    if (!n) return false;
+    return (dbSubcontractors || []).some((s: any) =>
+      s.is_active === false && (
+        contractorRecordsMatch(n, String(s.name || '')) ||
+        contractorRecordsMatch(n, String(s.company_name || ''))
+      )
+    );
+  };
+
  // 6. TAŞERON IBAN EŞLEŞTİRME HARİTASI (TÜRKÇE VE BOŞLUK KORUMALI)
   const subIbanMap = useMemo(() => {
     const map = new Map<string, string>();
-    dbSubcontractors.forEach(s => {
+    activeSubcontractors.forEach(s => {
       const iban = String(s.iban || '').trim();
       if (!iban) return;
       [s.name, s.company_name].forEach(n => {
@@ -3450,7 +3477,7 @@ export default function App() {
       });
     });
     return map;
-  }, [dbSubcontractors]);
+  }, [activeSubcontractors]);
 
   // TOPLU ALTYÜKLENİCİ IBAN EXCELİ YÜKLEME
   const handleImportSubIbanExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -4075,6 +4102,7 @@ export default function App() {
   let unpaidSubcontractorDebt = 0;
   dbInvoices
     .filter(i => i.category === 'subcontractor_invoice')
+    .filter(inv => !contractorOnPassiveCard(extractContractorName(String(inv.invoice_no || '')) || String(inv.supplier_name || '')))
     .forEach(inv => {
       const t1 = cleanNumber(inv.term1_amount || (inv.total_amount / 2));
       const t2 = cleanNumber(inv.term2_amount || (inv.total_amount / 2));
@@ -4098,7 +4126,7 @@ export default function App() {
   }, [dbEmployees, dbAdvances, dbEmployeeTransactions, dbInvoices]);
 
   const contractorAdvanceRemaining = (dbAdvances || [])
-    .filter((a: any) => a.target_type === 'contractor')
+    .filter((a: any) => a.target_type === 'contractor' && !contractorOnPassiveCard(String(a.target_name || '')))
     .reduce((sum: number, a: any) => {
       const remaining = a.remaining_amount !== undefined && a.remaining_amount !== null
         ? a.remaining_amount
@@ -4939,7 +4967,7 @@ export default function App() {
       else if (inv.contractor_iban && String(inv.contractor_iban).trim().length > 10) foundIban = String(inv.contractor_iban).trim();
     }
             if (!foundIban || foundIban === 'IBAN Eksik') {
-              const found = dbSubcontractors.find(sub => {
+              const found = activeSubcontractors.find(sub => {
         const names = [sub.name, sub.company_name].filter(Boolean);
         return names.some(n => contractorRecordsMatch(contractorName, n));
       });
@@ -5167,7 +5195,7 @@ export default function App() {
       if (l.transaction_type === 'invoice') {
         lines.push({
           id: 'ledger_' + l.id,
-          date: sanitizeDate(l.created_at),
+          date: sanitizeDate(l.transaction_date || l.created_at),
           type: 'Manuel fatura',
           desc: l.description || 'Cari hareket',
           debit: amt,
@@ -5180,7 +5208,7 @@ export default function App() {
       if (l.transaction_type === 'advance' && advAmounts.some(x => amountsClose(x, amt))) return;
       const desc = l.description || '';
       pays.push({
-        date: sanitizeDate(l.created_at),
+        date: sanitizeDate(l.transaction_date || l.created_at),
         desc,
         amount: amt,
         type: String(l.transaction_type || ''),
@@ -5276,21 +5304,25 @@ export default function App() {
     const totalInvoice = Math.round(withBal.reduce((s, l) => s + l.debit, 0) * 100) / 100;
     const totalOut = Math.round(withBal.reduce((s, l) => s + l.credit, 0) * 100) / 100;
     const balance = Math.round((totalInvoice - totalOut) * 100) / 100;
-    const pesinTotal = Math.round(advanceRows.filter(a => a.inst <= 1).reduce((s, a) => s + a.amount, 0) * 100) / 100;
     const instTotal = Math.round(advanceRows.filter(a => a.inst > 1).reduce((s, a) => s + a.amount, 0) * 100) / 100;
     const instApplied = Math.round(slots.reduce((s, sl) => s + Math.max(0, sl.gross - (sl.net || 0)), 0) * 100) / 100;
     const instUnapplied = Math.round(Math.max(0, instTotal - instApplied) * 100) / 100;
     const openGross = Math.round(slots.filter(s => !s.statusPaid).reduce((s, sl) => s + (sl.remain || 0), 0) * 100) / 100;
     const gap = Math.round((openGross - balance) * 100) / 100;
-    let pesinStillOpen = Math.round(Math.max(0, Math.min(pesinTotal, gap - instUnapplied)) * 100) / 100;
-    slots.forEach(s => {
-      if (s.statusPaid || pesinStillOpen <= 0.009) return;
-      const remain = s.remain || 0;
-      if (remain <= 0.009) return;
-      const cut = Math.round(Math.min(remain, pesinStillOpen) * 100) / 100;
-      s.remain = Math.round((remain - cut) * 100) / 100;
-      pesinStillOpen = Math.round((pesinStillOpen - cut) * 100) / 100;
-    });
+    // Kapanmış peşin bu farkın içinde değildir. Caride duran avans ve düzeltme, ödenmemiş 1 nci sonra 2 nciden iner.
+    let pesinStillOpen = Math.round(Math.max(0, gap - instUnapplied) * 100) / 100;
+    const cutOpenPesin = (term: 'term1' | 'term2') => {
+      slots.forEach(s => {
+        if (s.term !== term || s.statusPaid || pesinStillOpen <= 0.009) return;
+        const remain = s.remain || 0;
+        if (remain <= 0.009) return;
+        const cut = Math.round(Math.min(remain, pesinStillOpen) * 100) / 100;
+        s.remain = Math.round((remain - cut) * 100) / 100;
+        pesinStillOpen = Math.round((pesinStillOpen - cut) * 100) / 100;
+      });
+    };
+    cutOpenPesin('term1');
+    cutOpenPesin('term2');
     const leftoverAdvance = pesinStillOpen > 0.009 ? pesinStillOpen : 0;
     const iban = findContractorIban(contractorName);
     const invoiceIds = new Set(invoices.map((inv: any) => String(inv.id)));
@@ -5331,11 +5363,11 @@ export default function App() {
 
   const contractorAccountsBySubId = useMemo(() => {
     const m = new Map<string, ReturnType<typeof buildContractorAccount>>();
-    (dbSubcontractors || []).forEach((sub: any) => {
+    activeSubcontractors.forEach((sub: any) => {
       m.set(String(sub.id), buildContractorAccount(sub));
     });
     return m;
-  }, [dbSubcontractors, dbInvoices, dbAdvances, dbSubcontractorsLedger, dbPaymentBatches, subIbanMap]);
+  }, [activeSubcontractors, dbInvoices, dbAdvances, dbSubcontractorsLedger, dbPaymentBatches, subIbanMap]);
 
   const subcontractorCariRows = useMemo(() => {
     return (dbSubcontractors || []).map((sub: any) => {
@@ -5387,6 +5419,7 @@ export default function App() {
       if (no.toUpperCase().includes('AVANS')) return;
       if ([...contractorAccountsBySubId.values()].some(a => a.invoiceIds.has(String(inv.id)))) return;
       const name = extractContractorName(no);
+      if (contractorOnPassiveCard(name)) return;
       pushAcc(buildContractorAccount({ id: 'loose_' + normalizeContractorKey(name), name, company_name: name }));
     });
     return lines.sort((a, b) =>
@@ -5543,6 +5576,7 @@ export default function App() {
     };
     const list = (dbInvoices || [])
       .filter((i: any) => i.category === 'subcontractor_invoice')
+      .filter((inv: any) => !contractorOnPassiveCard(extractContractorName(String(inv.invoice_no || '')) || String(inv.supplier_name || '')))
       .filter((inv: any) => !String(inv.invoice_no || '').toUpperCase().includes('AVANS'))
       .filter((inv: any) => {
         const invTitle = (inv.invoice_no || '').toLocaleLowerCase('tr-TR');
@@ -5620,7 +5654,7 @@ export default function App() {
 
   const hakedisOpenView = useMemo(
     () => buildHakedisView('', 'pending', 'issue_date', 'desc'),
-    [dbInvoices, dbAdvances]
+    [dbInvoices, dbAdvances, dbSubcontractors]
   );
 
   const upcomingContractorPayables = useMemo(() => {
@@ -5704,7 +5738,7 @@ export default function App() {
 
   const visibleHakedisRows = useMemo(
     () => buildHakedisView(subSearchTerm, subStatusFilter, subSortField, subSortOrder),
-    [dbInvoices, dbAdvances, subSearchTerm, subStatusFilter, subSortField, subSortOrder]
+    [dbInvoices, dbAdvances, dbSubcontractors, subSearchTerm, subStatusFilter, subSortField, subSortOrder]
   );
 
   const visibleGeneralExpenses = useMemo(() => {
@@ -7991,7 +8025,8 @@ export default function App() {
       name,
       iban: formatIBAN(subIbanFormData.iban || ''),
       phone: (subIbanFormData.phone || '').trim() || null,
-      tax_no: (subIbanFormData.tax_no || '').trim() || null
+      tax_no: (subIbanFormData.tax_no || '').trim() || null,
+      is_active: subIbanFormData.is_active !== false
     };
     try {
       const save = async (data: Record<string, any>) => {
@@ -8003,16 +8038,21 @@ export default function App() {
         const fallback = { ...payload };
         if (error.message.includes('tax_no')) delete fallback.tax_no;
         if (error.message.includes('phone')) delete fallback.phone;
+        if (error.message.includes('is_active')) delete fallback.is_active;
         const retry = await save(fallback);
         error = retry.error;
-        if (!error && payload.tax_no) {
-          alert('Kart kaydedildi. Vergi no’nun kalması için supabase/setup_subcontractors.sql dosyasını SQL Editor’da bir kez Run deyin.');
+        if (!error && (payload.tax_no && !('tax_no' in fallback) || payload.is_active != null && !('is_active' in fallback))) {
+          const bits = [
+            payload.tax_no && !('tax_no' in fallback) ? 'vergi no' : '',
+            payload.is_active != null && !('is_active' in fallback) ? 'aktif / pasif' : ''
+          ].filter(Boolean).join(' ve ');
+          alert(`Kart kaydedildi. ${bits} kalması için supabase/setup_subcontractors.sql dosyasını SQL Editor’da bir kez Run deyin.`);
         }
       }
       if (error) throw error;
       setIsSubIbanModalOpen(false);
       setEditingSubIbanId(null);
-      setSubIbanFormData({ name: '', iban: '', phone: '', tax_no: '' });
+      setSubIbanFormData({ name: '', iban: '', phone: '', tax_no: '', is_active: true });
       loadPortalData();
     } catch (err: any) {
       alert('Kart kaydedilemedi: ' + err.message);
@@ -8276,8 +8316,8 @@ export default function App() {
   const rentalGroupLabel = RENTAL_WORK_GROUPS.find(g => g.id === rentalWorkGroup)?.label || 'Kiralık Araçlar';
   const rentalContractorNames = [...new Set([
     ...(dbRentalSettlements || []).map((r: any) => r.contractor_name),
-    ...(dbSubcontractors || []).map((s: any) => s.name || s.full_name || s.title)
-  ].filter(Boolean))].sort((a: string, b: string) => a.localeCompare(b, 'tr'));
+    ...activeSubcontractors.map((s: any) => s.name || s.full_name || s.title)
+  ].filter((n: any) => n && !contractorOnPassiveCard(String(n))))].sort((a: string, b: string) => a.localeCompare(b, 'tr'));
   const rentalVisibleGroups = isSaha
     ? RENTAL_WORK_GROUPS.filter(g => rentalAssignedGroups.includes(g.id))
     : RENTAL_WORK_GROUPS;
@@ -8939,9 +8979,9 @@ export default function App() {
     { id: 'customers', label: 'Müşteri Kartları', badge: dbCustomers.length, icon: Contact },
     { id: 'sales_customers', label: 'Satış Faturaları', badge: salesDetailedList.length, icon: TrendingUp },
     { id: 'dis_alim', label: 'Dış Alım Mutabakatı', badge: dbDisAlimLines.length, icon: FileSpreadsheet },
-    { id: 'incoming_invoices', label: 'Gelen faturalar', badge: dbIncomingHakedis.filter((r: any) => r.status !== 'posted').length, icon: Inbox },
-    { id: 'subcontractors', label: 'Hakediş Faturaları', badge: dbInvoices.filter(i => i.category === 'subcontractor_invoice').length, icon: Users },
-    { id: 'sub_accounts', label: 'Cari Kartları', badge: dbSubcontractors.length, icon: Building2 },
+    { id: 'incoming_invoices', label: 'Gelen faturalar', badge: dbIncomingHakedis.filter((r: any) => r.status !== 'posted' && !contractorOnPassiveCard(r.contractor_name)).length, icon: Inbox },
+    { id: 'subcontractors', label: 'Hakediş Faturaları', badge: dbInvoices.filter(i => i.category === 'subcontractor_invoice' && !contractorOnPassiveCard(extractContractorName(String(i.invoice_no || '')) || String(i.supplier_name || ''))).length, icon: Users },
+    { id: 'sub_accounts', label: 'Cari Kartları', badge: activeSubcontractors.length, icon: Building2 },
     { id: 'payments', label: 'Banka Ödeme Talimatı', icon: FileCheck2 },
     { id: 'sub_ibans', label: 'Alt Yüklenici Tanımları', badge: dbSubcontractors.length, icon: Wallet },
     { id: 'employees', label: 'Personel & Bordro', badge: dbEmployees.length, icon: UserCheck },
@@ -10355,8 +10395,8 @@ export default function App() {
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-4 border-b border-slate-100 gap-4">
               <div>
-                <h3 className="font-bold text-lg text-slate-900">Alt Yüklenici Tanımları ({dbSubcontractors.length} kart)</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Unvan, vergi no, telefon ve IBAN. Yeni kart açın, düzeltin. Avans vermek için satırdaki Avans’ı kullanın; faturalar silinmez.</p>
+                <h3 className="font-bold text-lg text-slate-900">Alt Yüklenici Tanımları ({dbSubcontractors.length} kart{dbSubcontractors.some((s: any) => s.is_active === false) ? `, ${dbSubcontractors.filter((s: any) => s.is_active === false).length} pasif` : ''})</h3>
+                <p className="text-xs text-slate-500 mt-0.5">Pasif kart yalnız bu listede durur. Cari, hakediş, banka ve gelen fatura kutusunda çıkmaz. Kayıt silinmez; aktife alınca geri gelir.</p>
               </div>
               {isAdmin && (
                 <div className="flex items-center gap-2">
@@ -10367,7 +10407,7 @@ export default function App() {
                   <button 
                     onClick={() => {
                       setEditingSubIbanId(null);
-                      setSubIbanFormData({ name: '', iban: '', phone: '', tax_no: '' });
+                      setSubIbanFormData({ name: '', iban: '', phone: '', tax_no: '', is_active: true });
                       setIsSubIbanModalOpen(true);
                     }}
                     className="bg-[#009fe3] hover:bg-[#0087c2] text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
@@ -10389,28 +10429,38 @@ export default function App() {
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
                   <tr>
-                    <th className="py-3 px-3">Unvan</th>
-                    <th className="py-3 px-3">Vergi no</th>
-                    <th className="py-3 px-3">Telefon</th>
-                    <th className="py-3 px-3">IBAN</th>
+                    <SortTh className="py-3 px-3" label="Unvan" field="name" sort={subIbanSort} onSort={setSubIbanSort} />
+                    <SortTh className="py-3 px-3" label="Vergi no" field="tax" sort={subIbanSort} onSort={setSubIbanSort} />
+                    <SortTh className="py-3 px-3" label="Telefon" field="phone" sort={subIbanSort} onSort={setSubIbanSort} />
+                    <SortTh className="py-3 px-3" label="IBAN" field="iban" sort={subIbanSort} onSort={setSubIbanSort} />
                     {isAdmin && <th className="py-3 px-3 text-center">İşlem</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {dbSubcontractors
-                    .filter(s => {
+                  {sortByColumn(
+                    dbSubcontractors.filter(s => {
                       const q = subInfoSearchTerm.trim().toLocaleLowerCase('tr-TR');
                       if (!q) return true;
                       return [s.name, s.company_name, s.tax_no, s.tax_number, s.phone, s.iban].join(' ').toLocaleLowerCase('tr-TR').includes(q);
-                    })
+                    }),
+                    subIbanSort,
+                    {
+                      name: (s: any) => String(s.company_name || s.name || ''),
+                      tax: (s: any) => String(s.tax_no || s.tax_number || ''),
+                      phone: (s: any) => String(s.phone || ''),
+                      iban: (s: any) => String(s.iban || '')
+                    }
+                  )
+                    .sort((a: any, b: any) => (a.is_active === false ? 1 : 0) - (b.is_active === false ? 1 : 0))
                     .map(s => (
-                    <tr key={s.id} className="hover:bg-slate-50 transition">
+                    <tr key={s.id} className={`hover:bg-slate-50 transition ${s.is_active === false ? 'opacity-70' : ''}`}>
                       <td className="py-3 px-3 font-bold text-slate-800 text-sm">{s.company_name || s.name}</td>
                       <td className="py-3 px-3 font-mono text-slate-600">{s.tax_no || s.tax_number || '—'}</td>
                       <td className="py-3 px-3 text-slate-600">{s.phone || '—'}</td>
                       <td className="py-3 px-3 font-mono font-medium text-blue-700">{s.iban || 'IBAN eksik'}</td>
                       {isAdmin && (
                         <td className="py-3 px-3 text-center space-x-2 whitespace-nowrap">
+                          {s.is_active !== false && (
                           <button
                             type="button"
                             onClick={() => openContractorAdvance(s)}
@@ -10418,6 +10468,7 @@ export default function App() {
                             title="Peşin veya taksitli avans">
                             Avans
                           </button>
+                          )}
                           <button 
                             onClick={() => {
                               setEditingSubIbanId(s.id);
@@ -10425,7 +10476,8 @@ export default function App() {
                                 name: s.company_name || s.name,
                                 iban: s.iban || '',
                                 phone: s.phone || '',
-                                tax_no: s.tax_no || s.tax_number || ''
+                                tax_no: s.tax_no || s.tax_number || '',
+                                is_active: s.is_active !== false
                               });
                               setIsSubIbanModalOpen(true);
                             }}
@@ -11161,11 +11213,11 @@ export default function App() {
                                     <div className="absolute right-3 top-12 z-20 w-44 bg-white border border-slate-200 rounded-xl shadow-lg py-1 text-left">
                                       {hasDebt && (
                                         <>
-                                          <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50" onClick={() => { setCardMenuId(null); handlePayCreditCard(cc, 'full'); }}>Tamamını öde</button>
+                                          <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50" onClick={() => { setCardMenuId(null); openCardPay(cc, 'full'); }}>Tamamını öde</button>
                               {minAmt > 0 && minAmt < stmtAmt && (
-                                            <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50" onClick={() => { setCardMenuId(null); handlePayCreditCard(cc, 'min'); }}>Asgariyi öde</button>
+                                            <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-50" onClick={() => { setCardMenuId(null); openCardPay(cc, 'min'); }}>Asgariyi öde</button>
                               )}
-                                          <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50" onClick={() => { setCardMenuId(null); handlePayCreditCard(cc, 'partial'); }}>Kısmi öde</button>
+                                          <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50" onClick={() => { setCardMenuId(null); openCardPay(cc, 'partial'); }}>Kısmi öde</button>
                             </>
                           )}
                                       <button type="button" className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50" onClick={() => { setCardMenuId(null); openEditCreditCardModal(cc); }}>Düzenle / ekstre</button>
@@ -11240,7 +11292,7 @@ export default function App() {
             assignments={dbAracAssignments}
             jobs={dbAracJobs}
             places={dbAracPlaces}
-            subcontractors={dbSubcontractors}
+            subcontractors={activeSubcontractors}
             filoDepots={mergeFiloDepots(dbFiloDepots)}
             isAdmin={isAdmin}
             canEdit={canEditMod('arac_filosu')}
@@ -12691,7 +12743,7 @@ export default function App() {
                   onChange={e => setSubPaymentFormData({ ...subPaymentFormData, subcontractorName: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white" required>
                   <option value="">-- Taşeron Seçiniz --</option>
-                  {dbSubcontractors.map(s => (
+                  {activeSubcontractors.map(s => (
                     <option key={s.id} value={s.company_name || s.name}>{s.company_name || s.name}</option>
                   ))}
                 </select>
@@ -12867,6 +12919,18 @@ export default function App() {
                 <label className="block font-semibold text-slate-700 mb-1">IBAN</label>
                 <PortalInput type="text" placeholder="TR87 0006 ..." value={subIbanFormData.iban} onChange={e => setSubIbanFormData({ ...subIbanFormData, iban: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono font-medium" />
                 <p className="text-[10px] text-slate-400 mt-1">Boş bırakılabilir; banka talimatında IBAN eksik uyarısı çıkar.</p>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Durum</label>
+                <select
+                  value={subIbanFormData.is_active ? 'aktif' : 'pasif'}
+                  onChange={e => setSubIbanFormData({ ...subIbanFormData, is_active: e.target.value !== 'pasif' })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="aktif">Aktif</option>
+                  <option value="pasif">Pasif</option>
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">Pasif kart cari, hakediş ve banka listesinde çıkmaz. Kayıt silinmez.</p>
               </div>
               <div className="pt-2 flex gap-3">
                 <button type="button" onClick={() => setIsSubIbanModalOpen(false)} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
@@ -14334,7 +14398,7 @@ export default function App() {
                   <button type="button" onClick={() => setCreditCardFormData({ ...creditCardFormData, cardKind: 'company' })} className={`p-2 rounded-lg border text-center ${creditCardFormData.cardKind !== 'personal' ? 'bg-blue-50 border-blue-500 text-blue-700 font-bold' : 'bg-white border-slate-200'}`}>Şirket kartı</button>
                   <button type="button" onClick={() => setCreditCardFormData({ ...creditCardFormData, cardKind: 'personal' })} className={`p-2 rounded-lg border text-center ${creditCardFormData.cardKind === 'personal' ? 'bg-slate-100 border-slate-500 text-slate-800 font-bold' : 'bg-white border-slate-200'}`}>Şahsi kart</button>
                 </div>
-                <p className="text-[10px] text-slate-400 mt-1">{creditCardFormData.cardKind === 'personal' ? 'Öderken şirket kasasından düşülecek tutarı siz yazarsınız. Şahsi harcama kasayı bozmaz.' : 'Ekstre ödemesi tamamı kasadan düşer.'}</p>
+                <p className="text-[10px] text-slate-400 mt-1">Burada ekstre ve asgari yazılır. Kasadan para düşmez. Ödeme, kart satırından yapılır; kasadan çıkan tutar ödenen tutardır.</p>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -14367,6 +14431,66 @@ export default function App() {
               <div className="pt-2 flex gap-3">
                 <button type="button" onClick={() => { setIsCreditCardModalOpen(false); setEditingCreditCardId(null); }} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
                 <button type="submit" className="w-1/2 py-2 rounded-lg bg-blue-600 text-white font-medium">Kaydet</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {cardPayOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onMouseDown={e => dismissIfBackdrop(e, () => setCardPayOpen(null))}>
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
+            <div className="flex justify-between items-center pb-4 border-b border-slate-100">
+              <h3 className="font-bold text-slate-900 text-base">Kart ödemesi</h3>
+              <button type="button" onClick={() => setCardPayOpen(null)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+            </div>
+            <form
+              onSubmit={e => { e.preventDefault(); void saveCardPayment(); }}
+              className="mt-4 space-y-3 text-xs"
+            >
+              <p className="text-sm font-bold text-slate-900">
+                {cardPayOpen.card.card_name}
+                {cardPayOpen.card.last_four_digits ? ` · ****${String(cardPayOpen.card.last_four_digits).replace(/\D/g, '').slice(-4)}` : ''}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Kalan ekstre {cleanNumber(cardPayOpen.card.statement_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                {cleanNumber(cardPayOpen.card.min_payment_amount) > 0 ? ` · asgari ${cleanNumber(cardPayOpen.card.min_payment_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : ''}
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ödenen tutar</label>
+                  <PortalInput
+                    type="text"
+                    value={cardPayOpen.amount}
+                    onChange={e => setCardPayOpen({ ...cardPayOpen, amount: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ödeme tarihi</label>
+                  <input
+                    type="date"
+                    value={cardPayOpen.date}
+                    onChange={e => setCardPayOpen({ ...cardPayOpen, date: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  />
+                </div>
+              </div>
+              <label className="flex items-start gap-2 text-[11px] text-slate-600">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={cardPayOpen.cutStatement}
+                  onChange={e => setCardPayOpen({ ...cardPayOpen, cutStatement: e.target.checked })}
+                />
+                <span>Kalan ekstreden de düş. Yeni ekstre gelince tutarı Düzenle’den değiştirin; o kayıt kasayı bozmaz.</span>
+              </label>
+              <p className="text-[11px] text-slate-500">Kasadan çıkan tutar, yukarıdaki ödemedir. Asgari ödenip kalan durabilir.</p>
+              <div className="pt-2 flex gap-3">
+                <button type="button" onClick={() => setCardPayOpen(null)} className="w-1/2 py-2 rounded-lg border border-slate-200">İptal</button>
+                <button type="submit" className="w-1/2 py-2 rounded-lg bg-emerald-600 text-white font-medium">Kasadan düş</button>
               </div>
             </form>
           </div>
@@ -15367,7 +15491,17 @@ export default function App() {
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <input
+                id="sub_tx_date"
+                type="date"
+                defaultValue={(() => {
+                  const d = new Date();
+                  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                })()}
+                className="px-3 py-2 border border-slate-200 rounded-lg bg-white text-sm"
+                title="İşlem tarihi"
+              />
               <select id="sub_tx_type" className="px-3 py-2 border border-slate-200 rounded-lg bg-white font-medium text-sm">
                 <option value="payment">Düzeltme notu (alacak)</option>
                 <option value="invoice">Düzeltme notu (borç)</option>
@@ -15375,24 +15509,50 @@ export default function App() {
               <input id="sub_tx_amount" type="number" placeholder="Tutar (TL)" className="px-3 py-2 border border-slate-200 rounded-lg bg-white font-bold text-slate-800 text-sm" />
               <PortalInput id="sub_tx_desc" type="text" placeholder="Açıklama / Belge No" className="px-3 py-2 border border-slate-200 rounded-lg bg-white text-sm" />
             </div>
+            <p className="text-[11px] text-slate-500">Avans bu satırdan girilmez. Para çıkacaksa yukarıdaki Peşin / taksitli avans ver düğmesini kullanın. Düzeltme notu kuruş ve not içindir.</p>
             <button
               type="button"
               onClick={async () => {
                 const typeEl = document.getElementById('sub_tx_type') as HTMLSelectElement;
                 const amountEl = document.getElementById('sub_tx_amount') as HTMLInputElement;
                 const descEl = document.getElementById('sub_tx_desc') as HTMLInputElement;
+                const dateEl = document.getElementById('sub_tx_date') as HTMLInputElement;
                 const amt = cleanNumber(amountEl.value);
                 if (amt <= 0) return alert('Lütfen geçerli bir tutar giriniz.');
+                if (/avans/i.test(descEl.value || '')) {
+                  return alert('Avans bu satırdan girilmez. Peşin / taksitli avans ver düğmesini kullanın. Düzeltme notu kuruş ve not içindir.');
+                }
+                const txDate = sanitizeDate(dateEl?.value);
+                if (!txDate) return alert('İşlem tarihini seçin.');
+                const todayLocal = () => {
+                  const d = new Date();
+                  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                };
                 try {
-                  const { error } = await supabase.from('subcontractor_ledger').insert([{
+                  const row: any = {
                     subcontractor_id: selectedSubcontractorForDetail.id,
                     transaction_type: typeEl.value,
                     amount: amt,
-                    description: descEl.value || 'Cari Hareket'
-                  }]);
+                    description: descEl.value || 'Cari Hareket',
+                    transaction_date: txDate,
+                    created_at: `${txDate}T12:00:00.000Z`
+                  };
+                  let { error } = await supabase.from('subcontractor_ledger').insert([row]);
+                  if (error && /transaction_date|schema cache|could not find/i.test(error.message || '')) {
+                    delete row.transaction_date;
+                    const retry = await supabase.from('subcontractor_ledger').insert([row]);
+                    error = retry.error;
+                  }
+                  if (error && /created_at/i.test(error.message || '')) {
+                    delete row.created_at;
+                    const retry = await supabase.from('subcontractor_ledger').insert([row]);
+                    error = retry.error;
+                  }
                   if (error) throw error;
                   alert('Hareket başarıyla kaydedildi!');
-                  amountEl.value = ''; descEl.value = '';
+                  amountEl.value = '';
+                  descEl.value = '';
+                  if (dateEl) dateEl.value = todayLocal();
                   await loadPortalData();
                 } catch (err: any) { alert('Hata: ' + err.message); }
               }}
@@ -15418,7 +15578,7 @@ export default function App() {
                 </thead>
                <tbody className="divide-y divide-slate-100 bg-white">
                   {(() => {
-                    const ledger = selectedSubcontractorLedger;
+                    const ledger = [...selectedSubcontractorLedger].reverse();
                     if (ledger.length === 0) {
                       return (
                         <tr>
