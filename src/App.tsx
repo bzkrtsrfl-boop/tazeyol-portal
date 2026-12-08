@@ -144,9 +144,12 @@ const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   software_telecom: 'Yazılım, bilişim & araç takip',
   advocate_consulting: 'Avukat / hukuk & danışmanlık',
   cargo_stationery: 'Kargo, noter & resmi evrak',
-  hamaliye_labor: 'Hamaliye / Harcırah / İşçilik',
+  hamaliye_labor: 'Hamaliye',
+  travel_allowance: 'Harcırah',
   logistics_service: 'Lojistik Hizmeti Alımı',
   general_expense: 'Genel şirket masrafı',
+  fixed_asset: 'Demirbaş alımı',
+  investment: 'Yatırım',
   owner_personal: 'Şahsi harcama',
   maintenance: 'Tamir / bakım / servis',
   tires: 'Lastik / yedek parça',
@@ -682,6 +685,7 @@ function profitabilityPdfMarkup(opts: {
       <td style="padding:7px 8px;text-align:right">${escHtml(moneyNum(item.sgk))}</td>
       <td style="padding:7px 8px;text-align:right">${escHtml(moneyNum(item.fixed_monthly))}</td>
       <td style="padding:7px 8px;text-align:right">${escHtml(moneyNum(item.bakim))}</td>
+      <td style="padding:7px 8px;text-align:right">${escHtml(moneyNum(item.harcirah))}</td>
       <td style="padding:7px 8px;text-align:right;font-weight:900;color:${item.included ? net : faded}">${escHtml(money(item.netProfit))}</td>
     </tr>`;
   }).join('');
@@ -729,6 +733,7 @@ function profitabilityPdfMarkup(opts: {
           <th style="padding:8px;font-size:9px;text-align:right">SGK</th>
           <th style="padding:8px;font-size:9px;text-align:right">SABİT / AY</th>
           <th style="padding:8px;font-size:9px;text-align:right">BAKIM / AY</th>
+          <th style="padding:8px;font-size:9px;text-align:right">HARCIRAH</th>
           <th style="padding:8px;font-size:9px;text-align:right">NET KÂR</th>
         </tr>
       </thead>
@@ -744,7 +749,7 @@ function profitabilityPdfMarkup(opts: {
     </div>
     <div style="margin-top:18px;font-size:9px;color:#94a3b8;line-height:1.45">
       ${escHtml(co.legalName)} · ${escHtml(co.address)} · ${escHtml(co.phone)}<br/>
-      Listede Aktif öz mal kamyonet, kamyon ve TIR. “Bu ay” işareti olmayanlar toplama girmez. Arşiv çıktısı ${escHtml(opts.month)}.
+      Listede Aktif öz mal kamyonet, kamyon ve TIR. “Bu ay” işareti olmayanlar toplama girmez. Harcırah sütunu, plakası seçilmiş hamaliye ve harcırah ödemesidir; tutar ödeme gününün ayına yazılır. Arşiv çıktısı ${escHtml(opts.month)}.
     </div>
   </div>`;
 }
@@ -3975,8 +3980,21 @@ export default function App() {
         : 0;
       const bakim = round2(bakimYear / 12);
 
+      const harcirah = cleanPlate.length >= 5
+        ? round2(dbInvoices.reduce((sum, inv) => {
+            const cat = String(inv.category || '');
+            if (cat !== 'hamaliye_labor' && cat !== 'travel_allowance') return sum;
+            if (String(inv.direction || '') === 'outgoing') return sum;
+            if (String(inv.status || '') !== 'paid') return sum;
+            if (lastExpensePlateTag(inv.invoice_no) !== cleanPlate) return sum;
+            const payDay = sanitizeDate(inv.due_date || inv.issue_date);
+            if (!payDay || payDay.slice(0, 7) !== profitMonth) return sum;
+            return sum + cleanNumber(inv.total_amount);
+          }, 0))
+        : 0;
+
       const payroll = driver_sal + bonus;
-      const totalCost = payroll + sgk + fuel + hgs + fixed_monthly + bakim;
+      const totalCost = payroll + sgk + fuel + hgs + fixed_monthly + bakim + harcirah;
       const netProfit = invoice_rev - totalCost;
 
       return {
@@ -4002,6 +4020,7 @@ export default function App() {
         fixed_monthly,
         bakim,
         bakimYear,
+        harcirah,
         totalCost,
         netProfit,
         included,
@@ -4022,6 +4041,7 @@ export default function App() {
       sgk: r => r.sgk,
       fixed: r => r.fixed_monthly,
       bakim: r => r.bakim,
+      harcirah: r => r.harcirah,
       net: r => r.netProfit
     };
     const on = dbProfitability.filter(p => p.included);
@@ -11355,7 +11375,7 @@ export default function App() {
                 <div>
                   <h3 className="font-bold text-lg text-slate-900">Öz Mal Araç Karlılık</h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Üstte seçilen ay, bu tablonun ayıdır. Yakıt, Filo ve kiralıkta aynı ay seçilerek girilen tutardır. Başka aydan eklenmez. HGS burada elle girilir. Maaş+prim, SGK, sigorta/kasko/MTV/muayene ve bakım-lastik (yıllık÷12) sistemden gelir.
+                    Üstte seçilen ay, bu tablonun ayıdır. Yakıt, Filo ve kiralıkta aynı ay seçilerek girilen tutardır. Başka aydan eklenmez. HGS burada elle girilir. Maaş+prim, SGK, sigorta/kasko/MTV/muayene ve bakım-lastik (yıllık÷12) sistemden gelir. Plakası seçilen hamaliye ve harcırah, ödeme gününün ayında Harcırah sütununa tam yazılır.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -11420,7 +11440,7 @@ export default function App() {
                       ['Net kâr / zarar', money(totalNet)],
                       ['Karlılık oranı %', marginPct == null ? '' : `${formatNumTR(marginPct, 1)} %`],
                       [],
-                      ['Bu ay', 'Tip', 'Plaka', 'Şoför', 'Ciro', 'Yakıt', 'HGS', 'Maaş + prim', 'SGK', 'Sabit / ay', 'Bakım / ay', 'Toplam gider', 'Net kâr'],
+                      ['Bu ay', 'Tip', 'Plaka', 'Şoför', 'Ciro', 'Yakıt', 'HGS', 'Maaş + prim', 'SGK', 'Sabit / ay', 'Bakım / ay', 'Harcırah', 'Toplam gider', 'Net kâr'],
                       ...dbProfitability.map((p: any) => [
                         p.included ? 'Dahil' : 'Hariç',
                         p.vehicleType,
@@ -11433,6 +11453,7 @@ export default function App() {
                         money(p.sgk),
                         money(p.fixed_monthly),
                         money(p.bakim),
+                        money(p.harcirah),
                         money(p.totalCost),
                         money(p.netProfit)
                       ])
@@ -11500,6 +11521,7 @@ export default function App() {
                       <SortTh className="py-3 px-3" label="SGK" field="sgk" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
                       <SortTh className="py-3 px-3" label="Sabit / ay" field="fixed" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
                       <SortTh className="py-3 px-3" label="Bakım / ay" field="bakim" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
+                      <SortTh className="py-3 px-3" label="Harcırah" field="harcirah" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
                       <SortTh className="py-3 px-3" label="Net kâr" field="net" sort={profitSort} onSort={setProfitSort} align="right" firstDir="desc" />
                   </tr>
                 </thead>
@@ -11583,6 +11605,12 @@ export default function App() {
                           >
                             {item.bakim.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                           </td>
+                          <td
+                            className="py-3 px-3 text-right text-slate-700"
+                            title="Bu ay bu plakaya yazılan hamaliye ve harcırah. Tutar ödeme gününün ayına tam yazılır."
+                          >
+                            {item.harcirah.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                          </td>
                           <td className={`py-3 px-3 text-right font-black ${item.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                             {item.netProfit.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                           </td>
@@ -11592,7 +11620,7 @@ export default function App() {
                 </tbody>
               </table>
             </div>
-              <p className="text-[11px] text-slate-400">Listede yalnızca filoda Aktif işaretli öz mal kamyonet, kamyon ve TIR görünür. Binek ve dorse burada yer almaz. “Bu ay” kutusu kamyonet gibi araçları bazı aylar toplamdan çıkarır. Bakım ve lastik, o yılın toplamının 12’ye bölümüdür; faturanın kesildiği aya tam yazılmaz.</p>
+              <p className="text-[11px] text-slate-400">Listede yalnızca filoda Aktif işaretli öz mal kamyonet, kamyon ve TIR görünür. Binek ve dorse burada yer almaz. “Bu ay” kutusu kamyonet gibi araçları bazı aylar toplamdan çıkarır. Bakım ve lastik, o yılın toplamının 12’ye bölümüdür; faturanın kesildiği aya tam yazılmaz. Harcırah sütunu, plakası seçilmiş hamaliye ve harcırah ödemesidir; tutar ödeme gününün ayına tam yazılır. Plakasız kayıt araca yazılmaz.</p>
               {dbProfitability.length === 0 && (
                 <p className="text-sm text-slate-500">Gösterilecek araç yok. Filoda tipi Kamyonet/Kamyon/TIR, sahiplik Öz Mal ve durum Aktif olsun.</p>
               )}
@@ -12199,7 +12227,8 @@ export default function App() {
               >
                 <option value="all">Tüm gider türleri</option>
                 <option value="logistics_service">Lojistik Hizmeti Alımı</option>
-                <option value="hamaliye_labor">Hamaliye / Harcırah / İşçilik</option>
+                <option value="hamaliye_labor">Hamaliye</option>
+                <option value="travel_allowance">Harcırah</option>
                 <option value="office_expense">Ofis & Kırtasiye</option>
                 <option value="rent_utility">Kira, elektrik, su</option>
                 <option value="loan_installment">Kredi / leasing</option>
@@ -12207,6 +12236,8 @@ export default function App() {
                 <option value="advocate_consulting">Avukat / danışmanlık</option>
                 <option value="cargo_stationery">Kargo / noter</option>
                 <option value="general_expense">Genel şirket masrafı</option>
+                <option value="fixed_asset">Demirbaş alımı</option>
+                <option value="investment">Yatırım</option>
                 <option value="owner_personal">Şahsi harcama</option>
                 <option value="maintenance">Tamir / bakım</option>
                 <option value="tires">Lastik / yedek parça</option>
@@ -13292,6 +13323,8 @@ export default function App() {
                   <option value="software_telecom">Yazılım / bilişim</option>
                   <option value="taxes_sgk">Vergi / SGK</option>
                   <option value="general_expense">Genel şirket masrafı</option>
+                  <option value="fixed_asset">Demirbaş alımı</option>
+                  <option value="investment">Yatırım</option>
                   <option value="owner_personal">Şahsi harcama</option>
                 </select>
               </div>
@@ -13379,8 +13412,14 @@ export default function App() {
               <option value="advocate_consulting">Avukat / Hukuk & Danışmanlık</option>
               <option value="cargo_stationery">Kargo, Noter & Resmi Evrak</option>
               <option value="logistics_service">Lojistik Hizmeti Alımı</option>
-              <option value="hamaliye_labor">Hamaliye / Harcırah / İşçilik</option>
+              <option value="hamaliye_labor">Hamaliye</option>
+              <option value="travel_allowance">Harcırah</option>
               <option value="general_expense">Genel Şirket Masrafı (Diğer)</option>
+            </optgroup>
+
+            <optgroup label="Demirbaş ve yatırım">
+              <option value="fixed_asset">Demirbaş alımı</option>
+              <option value="investment">Yatırım</option>
             </optgroup>
 
             <optgroup label="🏠 Şirket Dışı Harcamalar">
@@ -13404,7 +13443,7 @@ export default function App() {
           </select>
               </div>
               {/* Sadece Araç / Filo Gideri Seçildiğinde Görünen Plaka Seçimi */}
-            {['maintenance', 'tires', 'general_fuel', 'traffic_fines', 'insurance_inspection', 'hgs'].includes(expenseFormData.category) && (
+            {['maintenance', 'tires', 'general_fuel', 'traffic_fines', 'insurance_inspection', 'hgs', 'hamaliye_labor', 'travel_allowance'].includes(expenseFormData.category) && (
               <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-1">
                 <label className="block font-bold text-blue-900 text-[11px]">İlgili Araç / Plaka Seçimi</label>
                 <select
@@ -13412,13 +13451,16 @@ export default function App() {
                   onChange={e => setExpenseFormData({ ...expenseFormData, plateNumber: e.target.value })}
                   className="w-full px-3 py-2 border border-blue-200 rounded-lg text-xs bg-white font-semibold text-slate-800"
                 >
-                  <option value="">Plaka Seçiniz (Opsiyonel / Genel)</option>
+                  <option value="">Plaka seçmek zorunlu değil</option>
                   {dbVehicles && dbVehicles.map((v: any) => (
                     <option key={v.id || v.plate_number} value={v.plate_number}>
                       {v.plate_number} {v.brand ? `(${v.brand})` : ''}
                     </option>
                   ))}
                 </select>
+                {['hamaliye_labor', 'travel_allowance'].includes(expenseFormData.category) && (
+                  <p className="text-[10px] text-blue-800 pt-1">Plaka seçilirse tutar, ödeme gününün ayında o plakanın harcırah sütununa yazılır. Seçilmezse yalnız genel giderde kalır.</p>
+                )}
                 {expenseFormData.category === 'insurance_inspection' && (
                   <div className="pt-1">
                     <span className="block font-bold text-blue-900 text-[11px] mb-1">Künyeye yazılacak tür</span>
