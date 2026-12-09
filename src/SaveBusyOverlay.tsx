@@ -12,7 +12,7 @@ function AppMark() {
   );
 }
 
-/** Kayıt bitene kadar ekranı kapatır; ikinci tıklama aynı kaydı tekrar göndermesin. */
+/** Kayıt bitene kadar bir kez görünür. İkinci tıklama aynı kaydı tekrar göndermesin. */
 export default function SaveBusyOverlay() {
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState(false);

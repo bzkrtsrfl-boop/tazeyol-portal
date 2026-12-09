@@ -13,59 +13,79 @@ export const supabase = createClient(supabaseUrl, supabaseKey);
 
 type BusyListener = (busy: boolean) => void;
 const saveBusyListeners = new Set<BusyListener>();
-let saveBusyDepth = 0;
+let saveBusyVisible = false;
+let saveBusyLatch = false;
+let saveBusyTracked = 0;
+let saveBusyHideTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function subscribeSaveBusy(fn: BusyListener) {
   saveBusyListeners.add(fn);
-  fn(saveBusyDepth > 0);
+  fn(saveBusyVisible);
   return () => {
     saveBusyListeners.delete(fn);
   };
 }
 
-function setSaveBusyDepth(next: number) {
-  const was = saveBusyDepth > 0;
-  saveBusyDepth = Math.max(0, next);
-  const now = saveBusyDepth > 0;
-  if (was !== now) saveBusyListeners.forEach(fn => fn(now));
+function emitSaveBusy(next: boolean) {
+  if (saveBusyVisible === next) return;
+  saveBusyVisible = next;
+  saveBusyListeners.forEach(fn => fn(next));
 }
 
-function trackPromise<T>(p: Promise<T>): Promise<T> {
-  setSaveBusyDepth(saveBusyDepth + 1);
-  return p.finally(() => setSaveBusyDepth(saveBusyDepth - 1));
-}
-
-/** Yazma isteği then() ile başlar. İkinci then aynı isteği yeniden saymaz. */
-function trackWrite(builder: any) {
-  if (!builder || builder.__saveTracked || typeof builder.then !== 'function') return builder;
-  const origThen = builder.then.bind(builder);
-  let started = false;
-  builder.then = (onFulfilled?: any, onRejected?: any) => {
-    const chained = origThen(onFulfilled, onRejected);
-    if (!started) {
-      started = true;
-      setSaveBusyDepth(saveBusyDepth + 1);
-      chained.finally(() => setSaveBusyDepth(saveBusyDepth - 1));
+function armSaveBusyHide() {
+  if (saveBusyHideTimer) clearTimeout(saveBusyHideTimer);
+  saveBusyHideTimer = setTimeout(() => {
+    saveBusyHideTimer = null;
+    if (saveBusyTracked <= 0) {
+      saveBusyLatch = false;
+      emitSaveBusy(false);
     }
-    return chained;
-  };
-  builder.__saveTracked = true;
-  return builder;
+  }, 400);
 }
 
-const writeMethods = ['insert', 'update', 'upsert', 'delete'] as const;
-const rawFrom = supabase.from.bind(supabase);
-(supabase as any).from = (table: string) => {
-  const query = rawFrom(table as any);
-  writeMethods.forEach(method => {
-    const orig = (query as any)[method].bind(query);
-    (query as any)[method] = (...args: any[]) => trackWrite(orig(...args));
-  });
-  return query;
-};
+/** Bir kaydet birkaç yazı ve arada okuma yapar. Ekran her yazıda kapanmasın, işlem bitene kadar bir kez dursun. */
+function holdSaveBusy<T>(p: Promise<T>, write: boolean): Promise<T> {
+  if (!write && !saveBusyLatch) return p;
+  if (write) saveBusyLatch = true;
+  if (saveBusyHideTimer) {
+    clearTimeout(saveBusyHideTimer);
+    saveBusyHideTimer = null;
+  }
+  saveBusyTracked += 1;
+  emitSaveBusy(true);
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    saveBusyTracked = Math.max(0, saveBusyTracked - 1);
+    if (saveBusyTracked === 0) armSaveBusyHide();
+  };
+  return p.finally(close);
+}
 
-const rawRpc = supabase.rpc.bind(supabase);
-(supabase as any).rpc = (...args: any[]) => trackWrite(rawRpc(...args));
+function thenOwner(instance: object) {
+  let p = Object.getPrototypeOf(instance);
+  while (p && p !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(p, 'then')) return p;
+    p = Object.getPrototypeOf(p);
+  }
+  return null;
+}
+
+const probe = supabase.from('_save_busy_probe').select('id');
+const owner = thenOwner(probe);
+if (owner && !owner.__saveThenPatched) {
+  const origThen = owner.then;
+  owner.then = function (this: any, onFulfilled?: any, onRejected?: any) {
+    const promise = origThen.call(this, onFulfilled, onRejected);
+    if (this.__saveCounted) return promise;
+    this.__saveCounted = true;
+    const method = String(this.method || '');
+    const write = method === 'POST' || method === 'PATCH' || method === 'DELETE';
+    return holdSaveBusy(promise, write);
+  };
+  owner.__saveThenPatched = true;
+}
 
 const rawInvoke = supabase.functions.invoke.bind(supabase.functions);
-supabase.functions.invoke = ((...args: any[]) => trackPromise(rawInvoke(...args))) as typeof supabase.functions.invoke;
+supabase.functions.invoke = ((...args: any[]) => holdSaveBusy(rawInvoke(...args), true)) as typeof supabase.functions.invoke;

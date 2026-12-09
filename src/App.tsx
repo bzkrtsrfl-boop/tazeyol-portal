@@ -769,6 +769,7 @@ function incomeReportPdfMarkup(opts: {
   net: number;
   inLines: { date: string; title: string; amount: number }[];
   outLines: { date: string; title: string; amount: number }[];
+  payable?: number;
 }) {
   const co = COMPANY_IDENTITY;
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -808,7 +809,7 @@ function incomeReportPdfMarkup(opts: {
     <div style="font-size:12px;font-weight:800;margin:16px 0 6px">Giderler</div>
     <table style="width:100%;border-collapse:collapse">${rowHtml(opts.outLines, '#e11d48')}</table>
     <div style="margin-top:22px;font-size:9px;color:#94a3b8;line-height:1.45">
-      ${escHtml(co.legalName)} · Bu rapor kasa hareketidir (ana sayfa nakit şeridi). Bitmiş ay faturası Aylık görünümde.
+      ${escHtml(co.legalName)} · Üst kutular kasa hareketidir (ana sayfa nakit şeridi). Bu aralıkta ödenecek ${escHtml(money(opts.payable || 0))} gider kırılımına yazılır, kasadan çıkan kutuya girmez. Bitmiş ay faturası Aylık görünümde.
     </div>
   </div>`;
 }
@@ -11658,7 +11659,47 @@ export default function App() {
         {activeTab === 'income_report' && (() => {
           const money = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           const gelirRows = periodIncomeRows;
-          const giderKalemKayitlar = periodExpenseRows;
+          const payableSkip = new Set(['subcontractor_invoice', 'customer_collection', 'freight_sales', 'cash_deposit', 'customer_advance', 'credit_card_payment', 'salary_payroll', 'subcontractor_paid_outflow', 'subcontractor_advance_paid', 'employee_advance_paid']);
+          const payableBookDay = (i: any) =>
+            sanitizeDate(i.category === 'traffic_fines' ? (i.due_date || i.issue_date) : (i.issue_date || i.due_date));
+          const todayIso = localIsoDate();
+          const invById = new Map((dbInvoices || []).map((i: any) => [String(i.id), i]));
+          const planPayableRows = (dbPaymentPlanDues || []).flatMap((due: any) => {
+            if (due.status === 'paid' || due.status === 'skipped') return [];
+            const dueDate = sanitizeDate(due.due_date);
+            if (!dueDate || !isDateInRange(dueDate) || !isDueThisMonthOrEarlier(dueDate, todayIso)) return [];
+            if (due.invoice_id && invById.has(String(due.invoice_id))) return [];
+            const plan = (dbPaymentPlans || []).find((p: any) => String(p.id) === String(due.plan_id));
+            if (!plan || plan.active === false) return [];
+            const amt = parseLocaleNumber(due.amount);
+            if (amt <= 0) return [];
+            const already = (dbInvoices || []).some((i: any) =>
+              i.status !== 'paid'
+              && sanitizeDate(i.issue_date) === dueDate
+              && Math.abs(cleanNumber(i.total_amount) - amt) < 0.05
+              && String(i.invoice_no || '').includes(String(plan.title || ''))
+            );
+            if (already) return [];
+            return [{
+              id: `plan-due-${due.id}`,
+              invoice_no: ['Planlı ödeme', plan.title, plan.payee].filter(Boolean).join(' · '),
+              category: plan.category || 'rent_utility',
+              total_amount: amt,
+              issue_date: dueDate,
+              due_date: dueDate,
+              status: 'unpaid'
+            }];
+          });
+          const invoicePayableRows = (dbInvoices || []).filter((i: any) =>
+            i.status !== 'paid'
+            && !payableSkip.has(String(i.category || ''))
+            && i.direction !== 'outgoing'
+            && !/\[AVANS MAHSUP/i.test(String(i.invoice_no || ''))
+            && isDateInRange(payableBookDay(i))
+          );
+          const periodPayableRows = [...planPayableRows, ...invoicePayableRows];
+          const payableInReport = periodPayableRows.reduce((sum, i) => sum + cleanNumber(i.total_amount), 0);
+          const giderKalemKayitlar = [...periodExpenseRows, ...periodPayableRows];
           const girdi = Math.max(0, totalCollectedCash);
           const cikti = Math.max(0, totalPeriodPaidExpenses);
           const raporNet = periodProfit;
@@ -11722,6 +11763,7 @@ export default function App() {
               ['Kalem', 'Tutar'],
               ...giderKalemOzet.rows.map(r => [r.label, r.amount]),
               ['Genel gider toplam', giderKalemOzet.total],
+              ['Bunun içinde ödenecek', payableInReport],
               [],
               ['Gelirler'],
               ['Tarih', 'Açıklama', 'Tutar'],
@@ -11743,7 +11785,8 @@ export default function App() {
                 cikti,
                 net: raporNet,
                 inLines,
-                outLines
+                outLines,
+                payable: payableInReport
               }), 'landscape');
               downloadBlob(blob, `Gelir_Gider_${filterStartDate}_${filterEndDate}.pdf`);
             } catch (err: any) {
@@ -11758,7 +11801,7 @@ export default function App() {
                 <div>
                 <h3 className="font-bold text-lg text-slate-900">Gelir Gider · kasa</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Üst tarihteki kasa hareketleri. Ana sayfa nakit şeridi ile aynı. Çıkış, paranın çıktığı gündür. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
+                  Üst tarihteki kasa hareketleri. Ana sayfa nakit şeridi ile aynı. Çıkış, paranın çıktığı gündür. Gider kırılımına bu aralıktaki ödenecekler de yazılır; kasa çubuğu onları saymaz. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
                 </p>
                 </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -11847,7 +11890,7 @@ export default function App() {
               </div>
               <div className="rounded-2xl border border-slate-200 p-5">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Gider dağılımı</span>
-                <p className="text-[10px] text-slate-400 mt-0.5">Kasadan çıkanların kırılımı. Çıkan çubuğu ile aynı toplam.</p>
+                <p className="text-[10px] text-slate-400 mt-0.5">Kasadan çıkan ve bu aralıktaki ödenecek. Kasa çubuğu yalnız çıkan parayı gösterir.</p>
                 <div className="flex items-center gap-4 mt-3">
                   <div className="w-28 h-28 rounded-full shrink-0 border border-slate-100" style={{ background: pieCss }} />
                   <div className="flex-1 space-y-1 min-w-0">
@@ -11870,9 +11913,11 @@ export default function App() {
             <div>
               <div className="flex items-end justify-between gap-3 mb-3">
                 <div>
-                  <h4 className="text-sm font-bold text-slate-800">Kasa çıkış kırılımı</h4>
+                  <h4 className="text-sm font-bold text-slate-800">Gider kırılımı</h4>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Bu aralıkta kasadan çıkanlar. Toplam {money(giderKalemOzet.total)} ₺ · kaleme basınca kayıtlar açılır
+                    Kasadan çıkan ve bu aralıktaki ödenecek. Toplam {money(giderKalemOzet.total)} ₺
+                    {payableInReport > 0.009 ? ` · ödenecek ${money(payableInReport)} ₺` : ''}
+                    {' '}· kaleme basınca kayıtlar açılır
                   </p>
                 </div>
               </div>
@@ -11914,7 +11959,7 @@ export default function App() {
                                   <span className="text-slate-400 mr-2 whitespace-nowrap">{d.date}</span>
                                   <span className="text-slate-700">{d.title}</span>
                                   {d.kart ? <span className="ml-1.5 text-purple-600 font-semibold">kart</span> : null}
-                                  {!d.odendi ? <span className="ml-1.5 text-amber-600 font-semibold">açık</span> : null}
+                                  {!d.odendi ? <span className="ml-1.5 text-amber-600 font-semibold">ödenecek</span> : null}
                                 </div>
                                 <span className="font-bold tabular-nums text-rose-700 whitespace-nowrap">{money(d.amount)} ₺</span>
                               </div>
