@@ -118,6 +118,7 @@ import {
 } from './cashBook';
 import TripSettlementsPage from './TripSettlementsPage';
 import DisAlimPage from './DisAlimPage';
+import { disAlimFee, disAlimLineYm } from './disAlim';
 import { alkanFiloPlateKeys, filoVisibleDepots, filoWorkDepots, mergeFiloDepots, plateKey as filoPlateKey, type FiloDepotId } from './tripFilo';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
 import { formatMoneyTR, formatNumTR, moneyInputValue, roundMoney } from './money';
@@ -151,6 +152,8 @@ const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   fixed_asset: 'Demirbaş alımı',
   investment: 'Yatırım',
   owner_personal: 'Şahsi harcama',
+  dis_alim_expense: 'Dış alım',
+  yansitma_expense: 'Yansıtma',
   maintenance: 'Tamir / bakım / servis',
   tires: 'Lastik / yedek parça',
   general_fuel: 'Genel akaryakıt / mazot',
@@ -956,6 +959,19 @@ function portalUserMatchesFilter(u: any, query: string, role: string, active: st
   if (active === 'passive' && isActive) return false;
   return true;
 }
+
+let generalExpenseSaveBusy = false;
+
+const HEAVY_MENU_TABS = new Set([
+  'incoming_invoices',
+  'sub_accounts',
+  'dis_alim',
+  'arac_filosu',
+  'profitability',
+  'special_plate_report',
+  'rental_settlements',
+  'trip_settlements'
+]);
 
 export default function App() {
   const [navPending, startNav] = useTransition();
@@ -1885,6 +1901,24 @@ export default function App() {
     }
   };
 
+  const setDisAlimMonthClosed = async (ym: string, closed: boolean) => {
+    if (!isAdmin) return;
+    const label = yearMonthTrLabel(ym);
+    const ok = closed
+      ? window.confirm(`${label} faturası kesildi olarak işaretlensin mi? Ana sayfadaki uyarı kalkar. Sonraki ay, o ay bittikten sonra ayrıca hatırlatılır.`)
+      : window.confirm(`${label} işareti kaldırılsın mı? Uyarı ana sayfaya döner.`);
+    if (!ok) return;
+    const next = closed
+      ? [...new Set([...disAlimClosedMonths, ym])].sort()
+      : disAlimClosedMonths.filter(m => m !== ym);
+    try {
+      await saveAppSetting('dis_alim_closed_months', next.join(','));
+      setDisAlimClosedMonths(next);
+    } catch (err: any) {
+      alert('Ay işareti yazılamadı: ' + (err.message || ''));
+    }
+  };
+
   const saveAppSetting = async (key: string, value: string) => {
     const { error } = await supabase.from('app_settings').upsert(
       { key, value, updated_at: new Date().toISOString() },
@@ -2064,6 +2098,8 @@ export default function App() {
   const [dbAracJobs, setDbAracJobs] = useState<any[]>([]);
   const [dbAracPlaces, setDbAracPlaces] = useState<any[]>([]);
   const [dbDisAlimLines, setDbDisAlimLines] = useState<any[]>([]);
+  const [disAlimClosedMonths, setDisAlimClosedMonths] = useState<string[]>([]);
+  const [disAlimFocusYm, setDisAlimFocusYm] = useState('');
   const emptyPlateRentalForm = {
     plate: '',
     owner_name: '',
@@ -2139,6 +2175,10 @@ export default function App() {
   const [rentalContractorFilter, setRentalContractorFilter] = useState('');
   const [rentalFuelMissingOnly, setRentalFuelMissingOnly] = useState(false);
   const rentalSyncingRef = useRef(false);
+  const portalLoadGen = useRef(0);
+  const loadOpsRef = useRef<null | (() => Promise<void>)>(null);
+  const [opsReady, setOpsReady] = useState(false);
+  const [portalEpoch, setPortalEpoch] = useState(0);
   const rentalSyncAgainRef = useRef(false);
   const [cashOpening, setCashOpening] = useState(CASH_BOOK_OPENING);
   const [cashOpeningAsOf, setCashOpeningAsOf] = useState(CASH_BOOK_START);
@@ -2230,6 +2270,25 @@ export default function App() {
       if (!isDueThisMonthOrEarlier(dueDate, today)) continue;
       const amt = parseLocaleNumber(due.amount);
       if (amt <= 0) continue;
+      const sameInstallment = (i: any) =>
+        sanitizeDate(i.issue_date) === dueDate
+        && Math.abs(cleanNumber(i.total_amount) - amt) < 0.05
+        && String(i.invoice_no || '').includes('Planlı ödeme')
+        && String(i.invoice_no || '').includes(String(plan.title || ''));
+      const existing = (invoices || []).find(sameInstallment);
+      if (existing) {
+        const link = await supabase
+          .from('payment_plan_dues')
+          .update({ invoice_id: existing.id, status: String(existing.status) === 'paid' ? 'paid' : 'open' })
+          .eq('id', due.id)
+          .is('invoice_id', null);
+        if (!link.error) {
+          due.invoice_id = existing.id;
+          due.status = String(existing.status) === 'paid' ? 'paid' : 'open';
+          changed = true;
+        }
+        continue;
+      }
       const label = yearMonthTrLabel(dueDate.slice(0, 7));
       const title = uniquifyExpenseTitle(
         ['Planlı ödeme', plan.title, plan.payee, label].filter(Boolean).join(' · '),
@@ -2262,6 +2321,12 @@ export default function App() {
         .is('invoice_id', null)
         .select('id');
       if (up.error || !up.data?.length) {
+        const uuidCol = /invalid input syntax for type uuid/i.test(String(up.error?.message || ''));
+        if (uuidCol) {
+          invoices.push({ ...payload, id: ins.data.id });
+          changed = true;
+          continue;
+        }
         await supabase.from('invoices').delete().eq('id', ins.data.id);
         if (up.error) console.error('payment plan due link', up.error);
         continue;
@@ -2275,7 +2340,9 @@ export default function App() {
   };
 
   const loadPortalData = async () => {
+    const gen = ++portalLoadGen.current;
     setLoading(true);
+    setOpsReady(false);
     try {
       const load = async (table: string, order?: { column: string; ascending: boolean }) => {
         try {
@@ -2299,27 +2366,17 @@ export default function App() {
         advData,
         ccData,
         subData,
-        ledgerData,
-        incomingHakedisData,
         empTxData,
         customerData,
         settingsData,
-        monthlyInputData,
         plateRentalData,
-        rentalSettlementData,
-        rentalTariffData,
         halFirmData,
         halEntryData,
         halHandoverData,
         halPlateData,
-        tripSettlementData,
-        tripPlateData,
-        filoDepotData,
-        aracVehicleData,
-        aracAssignData,
-        aracJobData,
-        aracPlaceData,
-        disAlimData
+        paymentPlans,
+        paymentSteps,
+        paymentDues
       ] = await Promise.all([
         loadIf(want('payments'), 'payment_batches'),
         loadIf(want('payments') || want('subcontractors'), 'advance_installments'),
@@ -2329,97 +2386,19 @@ export default function App() {
         loadIf(want('subcontractors') || want('sub_accounts') || want('payments') || want('employees'), 'advance_payments', { column: 'created_at', ascending: false }),
         loadIf(want('credit_cards'), 'credit_cards', { column: 'due_date', ascending: true }),
         loadIf(want('subcontractors') || want('incoming_invoices') || want('sub_accounts') || want('sub_ibans') || want('payments') || want('arac_filosu'), 'subcontractors', { column: 'name', ascending: true }),
-        loadIf(want('sub_accounts'), 'subcontractor_ledger'),
-        loadIf(want('subcontractors') || want('incoming_invoices') || want('payments'), 'incoming_hakedis', { column: 'created_at', ascending: false }),
         loadIf(want('employees') || want('profitability') || want('income_report'), 'employee_transactions', { column: 'created_at', ascending: false }),
         loadIf(want('customers') || want('sales_customers') || want('collections'), 'customers', { column: 'name', ascending: true }),
         loadIf(isAdmin || isReporter, 'app_settings'),
-        loadIf(want('profitability') || want('trip_settlements'), 'vehicle_monthly_inputs'),
         loadIf(want('plate_rentals') || want('incoming_invoices'), 'plate_rentals', { column: 'renewal_date', ascending: true }),
-        loadIf(want('rental_settlements') || want('incoming_invoices') || want('profitability') || want('income_report') || want('subcontractors'), 'rental_settlements', { column: 'year_month', ascending: false }),
-        loadIf(want('rental_settlements'), 'rental_settlement_tariffs', { column: 'province', ascending: true }),
         loadIf(want('hal_saha'), 'hal_firms', { column: 'name', ascending: true }),
         loadIf(want('hal_saha'), 'hal_entries', { column: 'entry_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_handovers', { column: 'hand_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_plates', { column: 'sort_order', ascending: true }),
-        loadIf(want('trip_settlements') || want('incoming_invoices') || want('profitability') || want('subcontractors'), 'trip_settlements', { column: 'year_month', ascending: false }),
-        loadIf(want('trip_settlements') || want('incoming_invoices') || want('profitability') || want('subcontractors'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
-        loadIf(want('trip_settlements') || want('arac_filosu') || isAdmin, 'trip_filo_depots', { column: 'sort_order', ascending: true }),
-        loadIf(want('arac_filosu') || want('profitability') || want('trip_settlements') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
-        loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
-        loadIf(want('arac_filosu') || isAdmin, 'fleet_code_jobs', { column: 'sort_order', ascending: true }),
-        loadIf(want('arac_filosu') || isAdmin, 'fleet_code_places', { column: 'sort_order', ascending: true }),
-        loadIf(want('dis_alim'), 'dis_alim_lines', { column: 'invoice_date', ascending: false })
+        loadIf(finance, 'payment_plans', { column: 'created_at', ascending: false }),
+        loadIf(finance, 'payment_plan_steps'),
+        loadIf(finance, 'payment_plan_dues', { column: 'due_date', ascending: true })
       ]);
-
-      if (isAdmin) {
-        const dropEa = (invData || []).filter((i: any) => {
-          const no = String(i.invoice_no || '').toUpperCase().replace(/\s+/g, '');
-          return no.includes('EA12026000000001') && Math.abs(Number(i.total_amount) - 255000) < 0.5;
-        });
-        for (const inv of dropEa) {
-          await supabase.from('invoices').delete().eq('id', inv.id);
-          const ix = invData.indexOf(inv);
-          if (ix >= 0) invData.splice(ix, 1);
-        }
-      }
-
-      let paymentPlans: any[] = [];
-      let paymentSteps: any[] = [];
-      let paymentDues: any[] = [];
-      if (finance) {
-        paymentPlans = await load('payment_plans', { column: 'created_at', ascending: false });
-        paymentSteps = await load('payment_plan_steps');
-        paymentDues = await load('payment_plan_dues', { column: 'due_date', ascending: true });
-      }
-      if (isAdmin && paymentPlans.length) {
-        try {
-          const synced = await syncPaymentPlans(paymentPlans, paymentSteps, paymentDues, invData);
-          paymentDues = synced.dues;
-        } catch (planErr) {
-          console.error('payment plans', planErr);
-        }
-      }
-
-      if (isAdmin && (tripSettlementData || []).length) {
-        try {
-          const prevCut = tripOwnerCutoffYm();
-          const prevGaps = missingInvoiceGaps(
-            prevCut,
-            rentalSettlementData || [],
-            tripSettlementData || [],
-            tripPlateData || [],
-            plateRentalData || [],
-            incomingHakedisData || [],
-            aracVehicleData || [],
-            undefined,
-            false
-          );
-          const patches = tripOwnerPatches(tripSettlementData, tripPlateData, aracVehicleData, prevGaps.groups.length > 0);
-          const byName = new Map<string, string[]>();
-          patches.forEach(p => {
-            const ids = byName.get(p.contractor_name) || [];
-            ids.push(p.id);
-            byName.set(p.contractor_name, ids);
-          });
-          for (const [name, ids] of byName) {
-            for (let i = 0; i < ids.length; i += 80) {
-              const chunk = ids.slice(i, i + 80);
-              const { error } = await supabase.from('trip_settlements').update({ contractor_name: name }).in('id', chunk);
-              if (error) {
-                console.error('trip owner', error);
-                continue;
-              }
-              const written = new Set(chunk);
-              (tripSettlementData || []).forEach((t: any) => {
-                if (written.has(t.id)) t.contractor_name = name;
-              });
-            }
-          }
-        } catch (ownerErr) {
-          console.error('trip owner', ownerErr);
-        }
-      }
+      if (gen !== portalLoadGen.current) return;
 
       setDbPaymentPlans(paymentPlans);
       setDbPaymentPlanSteps(paymentSteps);
@@ -2432,27 +2411,169 @@ export default function App() {
       setDbAdvances(advData);
       setDbCreditCards(ccData);
       setDbSubcontractors(subData);
-      setDbSubcontractorsLedger(ledgerData);
-      setDbIncomingHakedis(incomingHakedisData);
       setDbEmployeeTransactions(empTxData);
       setDbCustomers(customerData as Customer[]);
-      setMonthlyInputRows(monthlyInputData);
       setDbPlateRentals(plateRentalData);
-      setDbRentalSettlements(rentalSettlementData);
-      setDbRentalTariffs(rentalTariffData);
       setDbHalFirms(halFirmData);
       setDbHalEntries(halEntryData);
       setDbHalHandovers(halHandoverData);
       setDbHalPlates(halPlateData);
-      setDbTripSettlements(tripSettlementData);
-      setDbTripPlates(tripPlateData);
-      setDbFiloDepots(filoDepotData);
-      setDbAracVehicles(aracVehicleData);
-      setDbAracAssignments(aracAssignData);
-      setDbAracJobs(aracJobData);
-      setDbAracPlaces(aracPlaceData);
-      setDbDisAlimLines(disAlimData);
 
+      const settings: Record<string, string> = {};
+      settingsData.forEach((row: any) => {
+        if (row?.key) settings[row.key] = String(row.value ?? '');
+      });
+      if (Object.prototype.hasOwnProperty.call(settings, 'cash_opening_base')) {
+        setCashOpeningBase(cleanNumber(settings.cash_opening_base));
+      }
+      setRentalVisitUnits(parseRentalVisitUnits(settings.rental_visit_units));
+      const savedAsOf = String(settings.cash_opening_as_of || '').slice(0, 10);
+      const hasOpening = Object.prototype.hasOwnProperty.call(settings, 'cash_opening') && String(settings.cash_opening ?? '') !== '';
+      const savedOpening = cleanNumber(settings.cash_opening);
+      if (savedAsOf === CASH_BOOK_START && hasOpening && Number.isFinite(savedOpening)) {
+        setCashOpening(savedOpening);
+        setCashOpeningAsOf(CASH_BOOK_START);
+      } else {
+        setCashOpening(CASH_BOOK_OPENING);
+        setCashOpeningAsOf(CASH_BOOK_START);
+        if (isAdmin && !hasOpening) {
+          try {
+            await saveAppSetting('cash_opening', String(CASH_BOOK_OPENING));
+            await saveAppSetting('cash_opening_as_of', CASH_BOOK_START);
+          } catch {
+            /* ayar tablosu yoksa ekranda yine 7 Ekim açılışı durur */
+          }
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(settings, 'sgk_driver_amount')) {
+        setSgkDriverAmount(cleanNumber(settings.sgk_driver_amount));
+      }
+      setDisAlimClosedMonths(
+        String(settings.dis_alim_closed_months || '')
+          .split(',')
+          .map(s => s.trim())
+          .filter(s => /^\d{4}-\d{2}$/.test(s))
+      );
+      setPortalDataReady(true);
+      setPortalEpoch(gen);
+
+      let opsFlight: Promise<void> | null = null;
+      const runOps = () => {
+        if (gen !== portalLoadGen.current) return Promise.resolve();
+        if (opsFlight) return opsFlight;
+        opsFlight = (async () => {
+          const [
+            ledgerData,
+            incomingHakedisData,
+            monthlyInputData,
+            rentalSettlementData,
+            rentalTariffData,
+            tripSettlementData,
+            tripPlateData,
+            filoDepotData,
+            aracVehicleData,
+            aracAssignData,
+            aracJobData,
+            aracPlaceData,
+            disAlimData
+          ] = await Promise.all([
+            loadIf(want('sub_accounts'), 'subcontractor_ledger'),
+            loadIf(want('subcontractors') || want('incoming_invoices') || want('payments'), 'incoming_hakedis', { column: 'created_at', ascending: false }),
+            loadIf(want('profitability') || want('trip_settlements'), 'vehicle_monthly_inputs'),
+            loadIf(want('rental_settlements') || want('incoming_invoices') || want('profitability') || want('income_report') || want('subcontractors'), 'rental_settlements', { column: 'year_month', ascending: false }),
+            loadIf(want('rental_settlements'), 'rental_settlement_tariffs', { column: 'province', ascending: true }),
+            loadIf(want('trip_settlements') || want('incoming_invoices') || want('profitability') || want('subcontractors'), 'trip_settlements', { column: 'year_month', ascending: false }),
+            loadIf(want('trip_settlements') || want('incoming_invoices') || want('profitability') || want('subcontractors'), 'trip_fleet_plates', { column: 'plate', ascending: true }),
+            loadIf(want('trip_settlements') || want('arac_filosu') || isAdmin, 'trip_filo_depots', { column: 'sort_order', ascending: true }),
+            loadIf(want('arac_filosu') || want('profitability') || want('trip_settlements') || (isAdmin && want('rental_settlements')), 'fleet_vehicles', { column: 'plate', ascending: true }),
+            loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
+            loadIf(want('arac_filosu') || isAdmin, 'fleet_code_jobs', { column: 'sort_order', ascending: true }),
+            loadIf(want('arac_filosu') || isAdmin, 'fleet_code_places', { column: 'sort_order', ascending: true }),
+            loadIf(want('dis_alim'), 'dis_alim_lines', { column: 'invoice_date', ascending: false })
+          ]);
+          if (gen !== portalLoadGen.current) return;
+          if (isAdmin && (tripSettlementData || []).length) {
+            try {
+              const prevCut = tripOwnerCutoffYm();
+              const prevGaps = missingInvoiceGaps(
+                prevCut,
+                rentalSettlementData || [],
+                tripSettlementData || [],
+                tripPlateData || [],
+                plateRentalData || [],
+                incomingHakedisData || [],
+                aracVehicleData || [],
+                undefined,
+                false
+              );
+              const patches = tripOwnerPatches(tripSettlementData, tripPlateData, aracVehicleData, prevGaps.groups.length > 0);
+              const byName = new Map<string, string[]>();
+              patches.forEach(p => {
+                const ids = byName.get(p.contractor_name) || [];
+                ids.push(p.id);
+                byName.set(p.contractor_name, ids);
+              });
+              for (const [name, ids] of byName) {
+                for (let i = 0; i < ids.length; i += 80) {
+                  const chunk = ids.slice(i, i + 80);
+                  const { error } = await supabase.from('trip_settlements').update({ contractor_name: name }).in('id', chunk);
+                  if (error) {
+                    console.error('trip owner', error);
+                    continue;
+                  }
+                  const written = new Set(chunk);
+                  (tripSettlementData || []).forEach((t: any) => {
+                    if (written.has(t.id)) t.contractor_name = name;
+                  });
+                }
+              }
+            } catch (ownerErr) {
+              console.error('trip owner', ownerErr);
+            }
+          }
+          if (gen !== portalLoadGen.current) return;
+          setDbSubcontractorsLedger(ledgerData);
+          setDbIncomingHakedis(incomingHakedisData);
+          setMonthlyInputRows(monthlyInputData);
+          setDbRentalSettlements(rentalSettlementData);
+          setDbRentalTariffs(rentalTariffData);
+          setDbTripSettlements(tripSettlementData);
+          setDbTripPlates(tripPlateData);
+          setDbFiloDepots(filoDepotData);
+          setDbAracVehicles(aracVehicleData);
+          setDbAracAssignments(aracAssignData);
+          setDbAracJobs(aracJobData);
+          setDbAracPlaces(aracPlaceData);
+          setDbDisAlimLines(disAlimData);
+          setOpsReady(true);
+        })();
+        return opsFlight;
+      };
+      loadOpsRef.current = runOps;
+
+      void (async () => {
+        if (gen !== portalLoadGen.current) return;
+        if (isAdmin) {
+          const dropEa = (invData || []).filter((i: any) => {
+            const no = String(i.invoice_no || '').toUpperCase().replace(/\s+/g, '');
+            return no.includes('EA12026000000001') && Math.abs(Number(i.total_amount) - 255000) < 0.5;
+          });
+          for (const inv of dropEa) {
+            await supabase.from('invoices').delete().eq('id', inv.id);
+            const ix = invData.indexOf(inv);
+            if (ix >= 0) invData.splice(ix, 1);
+          }
+        }
+        let dues = paymentDues;
+        if (isAdmin && paymentPlans.length) {
+          try {
+            const synced = await syncPaymentPlans(paymentPlans, paymentSteps, dues, invData);
+            dues = synced.dues;
+          } catch (planErr) {
+            console.error('payment plans', planErr);
+          }
+        }
+        if (gen !== portalLoadGen.current) return;
       const crcCard = isAdmin ? findCrcCustomer(customerData as Customer[]) : null;
       if (crcCard) {
         const moved = [];
@@ -2549,42 +2670,15 @@ export default function App() {
         }
         if (movedMigros.length) setDbInvoices([...invData]);
       }
-
-      const settings: Record<string, string> = {};
-      settingsData.forEach((row: any) => {
-        if (row?.key) settings[row.key] = String(row.value ?? '');
-      });
-      if (Object.prototype.hasOwnProperty.call(settings, 'cash_opening_base')) {
-        setCashOpeningBase(cleanNumber(settings.cash_opening_base));
-      }
-      setRentalVisitUnits(parseRentalVisitUnits(settings.rental_visit_units));
-      const savedAsOf = String(settings.cash_opening_as_of || '').slice(0, 10);
-      const hasOpening = Object.prototype.hasOwnProperty.call(settings, 'cash_opening') && String(settings.cash_opening ?? '') !== '';
-      const savedOpening = cleanNumber(settings.cash_opening);
-      if (savedAsOf === CASH_BOOK_START && hasOpening && Number.isFinite(savedOpening)) {
-        setCashOpening(savedOpening);
-        setCashOpeningAsOf(CASH_BOOK_START);
-      } else {
-        setCashOpening(CASH_BOOK_OPENING);
-        setCashOpeningAsOf(CASH_BOOK_START);
-        if (isAdmin && !hasOpening) {
-          try {
-            await saveAppSetting('cash_opening', String(CASH_BOOK_OPENING));
-            await saveAppSetting('cash_opening_as_of', CASH_BOOK_START);
-          } catch {
-            /* ayar tablosu yoksa ekranda yine 7 Ekim açılışı durur */
-          }
-        }
-      }
-      if (Object.prototype.hasOwnProperty.call(settings, 'sgk_driver_amount')) {
-        setSgkDriverAmount(cleanNumber(settings.sgk_driver_amount));
-      }
-      setPortalDataReady(true);
+        if (gen !== portalLoadGen.current) return;
+        setDbPaymentPlanDues(dues);
+        setDbInvoices([...invData]);
+      })();
     } catch (err) {
       console.error('Yükleme hatası:', err);
       alert('Veriler yüklenirken hata oluştu. Sayfayı yenileyin veya bağlantıyı kontrol edin.');
     } finally {
-      setLoading(false);
+      if (gen === portalLoadGen.current) setLoading(false);
     }
   };
 
@@ -2593,6 +2687,17 @@ export default function App() {
       loadPortalData();
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!portalDataReady) return;
+    const start = () => { void loadOpsRef.current?.(); };
+    if (HEAVY_MENU_TABS.has(activeTab)) {
+      start();
+      return;
+    }
+    const t = window.setTimeout(start, 1200);
+    return () => window.clearTimeout(t);
+  }, [portalDataReady, portalEpoch, activeTab]);
 
   // 4. GELİŞMİŞ VE EXCEL SERİ TARİH DESTEKLİ DÖNÜŞTÜRÜCÜLER
   const cleanNumber = (val: any): number => parseLocaleNumber(val);
@@ -3143,6 +3248,24 @@ export default function App() {
     const p = (n: number) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   };
+  const disAlimInvoiceReminders = (() => {
+    const nowYm = localIsoDate().slice(0, 7);
+    const closed = new Set(disAlimClosedMonths);
+    const byYm = new Map<string, any[]>();
+    (dbDisAlimLines || []).forEach((row: any) => {
+      const rowYm = disAlimLineYm(row);
+      if (!rowYm || rowYm >= nowYm || closed.has(rowYm)) return;
+      const list = byYm.get(rowYm) || [];
+      list.push(row);
+      byYm.set(rowYm, list);
+    });
+    return [...byYm.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([rowYm, list]) => ({
+      ym: rowYm,
+      label: yearMonthTrLabel(rowYm),
+      count: list.length,
+      fee: Math.round(list.reduce((sum, row) => sum + disAlimFee(row.kind, cleanNumber(row.net_amount)), 0) * 100) / 100
+    }));
+  })();
   const [cardPayOpen, setCardPayOpen] = useState<null | { card: any; amount: string; date: string; cutStatement: boolean }>(null);
 
   const openCardPay = (card: any, type: 'full' | 'min' | 'partial') => {
@@ -7307,12 +7430,14 @@ export default function App() {
  // 17. GENEL GİDER / TEDARİKÇİ EKLEME & DÜZENLEME
   const handleSaveGeneralExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (generalExpenseSaveBusy) return;
     const amt = cleanNumber(expenseFormData.amount);
     if (amt <= 0) {
       alert('Lütfen geçerli bir tutar giriniz.');
       return;
     }
 
+    generalExpenseSaveBusy = true;
     try {
       const desc = stripExpensePlateTags(
         expenseFormData.companyName
@@ -7475,6 +7600,8 @@ export default function App() {
       loadPortalData();
     } catch (err: any) {
       alert('Gider kaydetme hatası: ' + err.message);
+    } finally {
+      generalExpenseSaveBusy = false;
     }
   };
 
@@ -7686,6 +7813,16 @@ export default function App() {
     }
     const dueDate = sanitizeDate(due.due_date);
     const amt = parseLocaleNumber(due.amount);
+    const already = (dbInvoices || []).find((i: any) =>
+      sanitizeDate(i.issue_date) === dueDate
+      && Math.abs(cleanNumber(i.total_amount) - amt) < 0.05
+      && String(i.invoice_no || '').includes('Planlı ödeme')
+      && String(i.invoice_no || '').includes(String(plan.title || ''))
+    );
+    if (already) {
+      openIt(already);
+      return;
+    }
     const label = yearMonthTrLabel(dueDate.slice(0, 7));
     const title = uniquifyExpenseTitle(
       ['Planlı ödeme', plan.title, plan.payee, label].filter(Boolean).join(' · '),
@@ -7714,9 +7851,12 @@ export default function App() {
       .is('invoice_id', null)
       .select('id');
     if (up.error || !up.data?.length) {
-      await supabase.from('invoices').delete().eq('id', ins.data.id);
-      alert('Bu ayın taksidi bağlanamadı: ' + (up.error?.message || 'vade satırı dolu'));
-      return;
+      const uuidCol = /invalid input syntax for type uuid/i.test(String(up.error?.message || ''));
+      if (!uuidCol) {
+        await supabase.from('invoices').delete().eq('id', ins.data.id);
+        alert('Bu ayın taksidi bağlanamadı: ' + (up.error?.message || 'vade satırı dolu'));
+        return;
+      }
     }
     openIt({ ...payload, id: ins.data.id });
     loadPortalData();
@@ -9211,6 +9351,9 @@ export default function App() {
 
       {/* ANA İÇERİK ALANI */}
       <main className={`max-w-7xl mx-auto px-4 py-6 flex-1 w-full ${navPending ? 'portal-nav-pending' : ''}`}>
+        {HEAVY_MENU_TABS.has(activeTab) && !opsReady && (
+          <p className="mb-3 text-xs font-semibold text-slate-500">Bu menünün listesi yükleniyor…</p>
+        )}
         {isSaha && !PORTAL_MODULES.some(m => canViewMod(m.id)) && (
           <div className="bg-white rounded-2xl border border-amber-200 p-6 text-sm text-amber-950">
             Bu hesaba açık menü yok. Yönetici Kullanıcılar ekranında şablon seçip <b>Kaydet / uygula</b> basmalı.
@@ -9321,6 +9464,32 @@ export default function App() {
                 </button>
               )}
         </div>
+
+            {canViewMod('dis_alim') && disAlimInvoiceReminders.length > 0 && (
+              <div className="space-y-2">
+                {disAlimInvoiceReminders.map(rem => (
+                  <div key={rem.ym} className="w-full min-h-10 flex items-center gap-3 px-3.5 py-2 bg-white rounded-xl border border-amber-200">
+                    <button
+                      type="button"
+                      onClick={() => { setDisAlimFocusYm(rem.ym); setActiveTab('dis_alim'); }}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <span className="text-xs font-bold text-slate-800">{rem.label} dış alım tablosu dolu, kesilmemiş fatura var</span>
+                      <span className="block text-[11px] text-slate-500">{rem.count} satır · {rem.fee.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => { void setDisAlimMonthClosed(rem.ym, true); }}
+                        className="shrink-0 px-2.5 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                      >
+                        Fatura kesildi
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
 
             <p className="text-[11px] text-slate-400">
               Dönem üst çubuktan: {filterStartDate && filterEndDate ? `${formatDateTR(filterStartDate)} — ${formatDateTR(filterEndDate)}` : 'tüm dönem'}. Tahsilat ve Girdi−Çıktı bu aralığa göre. Kasa bakiyesi ve bekleyen alacak bugünkü gerçek rakamdır.
@@ -9861,6 +10030,10 @@ export default function App() {
             <DisAlimPage
               rows={dbDisAlimLines}
               canEdit={canEditMod('dis_alim')}
+              canCloseMonth={isAdmin}
+              closedMonths={disAlimClosedMonths}
+              focusYm={disAlimFocusYm}
+              onSetMonthClosed={setDisAlimMonthClosed}
               cleanNumber={cleanNumber}
               formatDateTR={formatDateTR}
               onReload={loadPortalData}
@@ -12284,6 +12457,8 @@ export default function App() {
                 <option value="fixed_asset">Demirbaş alımı</option>
                 <option value="investment">Yatırım</option>
                 <option value="owner_personal">Şahsi harcama</option>
+                <option value="dis_alim_expense">Dış alım</option>
+                <option value="yansitma_expense">Yansıtma</option>
                 <option value="maintenance">Tamir / bakım</option>
                 <option value="tires">Lastik / yedek parça</option>
                 <option value="general_fuel">Akaryakıt</option>
@@ -13371,6 +13546,8 @@ export default function App() {
                   <option value="fixed_asset">Demirbaş alımı</option>
                   <option value="investment">Yatırım</option>
                   <option value="owner_personal">Şahsi harcama</option>
+                  <option value="dis_alim_expense">Dış alım</option>
+                  <option value="yansitma_expense">Yansıtma</option>
                 </select>
               </div>
               <div className="space-y-2">
@@ -13462,13 +13639,15 @@ export default function App() {
               <option value="general_expense">Genel Şirket Masrafı (Diğer)</option>
             </optgroup>
 
-            <optgroup label="Demirbaş ve yatırım">
+            <optgroup label="🏗️ Demirbaş ve yatırım">
               <option value="fixed_asset">Demirbaş alımı</option>
               <option value="investment">Yatırım</option>
             </optgroup>
 
             <optgroup label="🏠 Şirket Dışı Harcamalar">
               <option value="owner_personal">Şahsi harcama</option>
+              <option value="dis_alim_expense">Dış alım</option>
+              <option value="yansitma_expense">Yansıtma</option>
             </optgroup>
 
             <optgroup label="🚚 Filo & Araç Giderleri">

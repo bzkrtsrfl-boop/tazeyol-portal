@@ -24,6 +24,10 @@ import {
 type Props = {
   rows: any[];
   canEdit: boolean;
+  canCloseMonth?: boolean;
+  closedMonths?: string[];
+  focusYm?: string;
+  onSetMonthClosed?: (ym: string, closed: boolean) => void;
   cleanNumber: (v: any) => number;
   formatDateTR: (d: any) => string;
   onReload: () => Promise<void> | void;
@@ -64,8 +68,10 @@ function downloadBlob(blob: Blob, name: string) {
   URL.revokeObjectURL(url);
 }
 
-export default function DisAlimPage({ rows, canEdit, cleanNumber, formatDateTR, onReload }: Props) {
-  const todayYm = new Date().toISOString().slice(0, 7);
+export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths, focusYm, onSetMonthClosed, cleanNumber, formatDateTR, onReload }: Props) {
+  const now = new Date();
+  const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const todayYm = currentYm;
   const [ym, setYm] = useState(todayYm);
   const [allMonths, setAllMonths] = useState(false);
   const [kindFilter, setKindFilter] = useState<'' | DisAlimKind>('');
@@ -74,6 +80,13 @@ export default function DisAlimPage({ rows, canEdit, cleanNumber, formatDateTR, 
   const [form, setForm] = useState(emptyForm);
   const [busy, setBusy] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
+
+  useEffect(() => {
+    if (!focusYm || !/^\d{4}-\d{2}$/.test(focusYm)) return;
+    setAllMonths(false);
+    setKindFilter('');
+    setYm(focusYm);
+  }, [focusYm]);
 
   const money = (n: number) => formatMoneyAmountTR(n);
   const entryCls = 'w-full px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 text-sm font-semibold disabled:bg-slate-100 disabled:border-slate-200';
@@ -98,6 +111,13 @@ export default function DisAlimPage({ rows, canEdit, cleanNumber, formatDateTR, 
         || String(a.kind).localeCompare(String(b.kind))
       );
   }, [rows, ym, allMonths, kindFilter, search]);
+
+  const viewedMonthRows = useMemo(
+    () => (rows || []).filter((r: any) => disAlimLineYm(r) === ym),
+    [rows, ym]
+  );
+  const viewedMonthClosed = (closedMonths || []).includes(ym);
+  const showMonthClose = !allMonths && ym < currentYm && viewedMonthRows.length > 0;
 
   const prevYm = previousYearMonth(todayYm);
   const prevMonthRows = useMemo(
@@ -273,23 +293,24 @@ export default function DisAlimPage({ rows, canEdit, cleanNumber, formatDateTR, 
             </tr>`).join('') : `<tr><td colspan="8" style="padding:8px;color:#94a3b8">Satır yok.</td></tr>`}
           </tbody>
         </table>`;
-      const html = `<div style="width:1100px;padding:28px;background:#fff;font-family:Arial,sans-serif;color:#0f172a">
-        <div style="display:flex;justify-content:space-between;align-items:flex-end">
-          <div>
-            <div style="font-size:11px;letter-spacing:.12em;font-weight:800;color:#009fe3">TAZEYOL ERP</div>
-            <div style="font-size:22px;font-weight:900">Dış Alım Mutabakatı</div>
-            <div style="font-size:11px;color:#64748b">${esc(allMonths ? 'Tüm aylar' : ym)} · ${esc(COMPANY_IDENTITY.shortName)}</div>
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const co = COMPANY_IDENTITY;
+      const html = `<div style="width:1100px;padding:28px 32px 36px;box-sizing:border-box;background:#fff;font-family:Arial,Helvetica,sans-serif;color:#0f172a">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:12px">
+          <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:48px;object-fit:contain" />
+          <div style="text-align:center">
+            <div style="font-size:11px;font-weight:900;letter-spacing:2px;color:#009fe3">DIŞ ALIM MUTABAKATI</div>
+            <div style="font-size:18px;font-weight:800;margin-top:4px">${esc(allMonths ? 'Tüm aylar' : ym)} · ${esc(co.shortName)}</div>
           </div>
-          <div style="text-align:right;font-size:11px;color:#64748b">${esc(COMPANY_IDENTITY.legalName)}<br/>Onayınızı talep ederiz.</div>
+          <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:48px;object-fit:contain" />
         </div>
         ${block('1. Dış alımlar — birebir fatura Migros Dış Alım carisine · pay %10 (nakliyeye)', disRows, '%10')}
         ${block('2. Yansıtma / yapım — birebir fatura normal Migros carisine · pay %5 (nakliyeye)', yanRows, '%5')}
         <div style="margin-top:18px;padding:12px;background:#0f172a;color:#fff;border-radius:12px">
-          <div style="font-size:11px;opacity:.8">3. Nakliye hizmet faturası (normal Migros carisi — Dış Alım carisine yazılmaz)</div>
-          <div style="display:flex;gap:24px;margin-top:8px;font-size:13px">
+          <div style="display:flex;gap:24px;font-size:13px">
             <div>Dış alım %10<br/><b>${money(disFee)} ₺</b></div>
             <div>Yansıtma %5<br/><b>${money(yanFee)} ₺</b></div>
-            <div>Toplam nakliye teklifi<br/><b style="font-size:18px">${money(nakliye)} ₺</b></div>
+            <div>Toplam Nak/Loj Hizmeti<br/><b style="font-size:18px">${money(nakliye)} ₺</b></div>
           </div>
         </div>
       </div>`;
@@ -298,7 +319,8 @@ export default function DisAlimPage({ rows, canEdit, cleanNumber, formatDateTR, 
       wrap.innerHTML = html;
       document.body.appendChild(wrap);
       const node = wrap.firstElementChild as HTMLElement;
-      const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff' });
+      await Promise.all(Array.from(wrap.querySelectorAll('img')).map(img => (img as HTMLImageElement).decode().catch(() => null)));
+      const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
       wrap.remove();
       const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape' });
       const pageW = 297;
@@ -323,6 +345,22 @@ export default function DisAlimPage({ rows, canEdit, cleanNumber, formatDateTR, 
 
   return (
     <div className="space-y-3">
+      {showMonthClose && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl px-4 py-2.5">
+          <span>
+            {yearMonthTrLabel(ym)} {viewedMonthClosed ? 'faturası kesildi olarak işaretli.' : 'tablosu dolu, fatura henüz kapatılmadı.'}
+          </span>
+          {canCloseMonth && onSetMonthClosed && (
+            <button
+              type="button"
+              onClick={() => onSetMonthClosed(ym, !viewedMonthClosed)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-800 font-bold"
+            >
+              {viewedMonthClosed ? 'İşareti kaldır' : 'Fatura kesildi, ayı kapat'}
+            </button>
+          )}
+        </div>
+      )}
       {showPrevMutabakat && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-100 rounded-xl px-4 py-2.5">
           <span>

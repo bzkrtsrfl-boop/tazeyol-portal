@@ -28,6 +28,8 @@ const CAT_LABELS: Record<string, string> = {
   fixed_asset: 'Demirbaş alımı',
   investment: 'Yatırım',
   owner_personal: 'Şirket dışı harcama',
+  dis_alim_expense: 'Dış alım',
+  yansitma_expense: 'Yansıtma',
   maintenance: 'Tamir / bakım / servis',
   tires: 'Lastik / yedek parça',
   general_fuel: 'Genel akaryakıt / mazot',

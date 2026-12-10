@@ -24,7 +24,7 @@ create table if not exists public.payment_plan_dues (
   plan_id uuid not null references public.payment_plans(id) on delete cascade,
   due_date date not null,
   amount numeric not null,
-  invoice_id uuid,
+  invoice_id bigint,
   status text not null default 'scheduled',
   unique (plan_id, due_date)
 );
@@ -66,3 +66,19 @@ revoke all on table public.payment_plan_dues from anon, public;
 grant select, insert, update, delete on table public.payment_plans to authenticated;
 grant select, insert, update, delete on table public.payment_plan_steps to authenticated;
 grant select, insert, update, delete on table public.payment_plan_dues to authenticated;
+
+-- Fatura numarası 1865 gibi sayıdır. Eski uuid sütunu bu sayıyı kabul etmez.
+do $$
+begin
+  if exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'payment_plan_dues'
+      and column_name = 'invoice_id'
+      and udt_name = 'uuid'
+  ) then
+    alter table public.payment_plan_dues
+      alter column invoice_id type bigint using null::bigint;
+  end if;
+end $$;
