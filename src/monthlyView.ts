@@ -1,4 +1,5 @@
 import { previousYearMonth, yearMonthTrLabel } from './disAlim';
+import { bookDateSortKey } from './listOrder';
 
 /** Bu menüye özel. Kasa / Gelir Gider formüllerine bağlanmaz. */
 
@@ -44,6 +45,7 @@ const CAT_LABELS: Record<string, string> = {
 export type MonthlyViewLine = {
   id: any;
   date: string;
+  sortKey?: string;
   title: string;
   amount: number;
   bucket: 'sales' | 'subcontractor' | 'cash' | 'card' | 'personnel';
@@ -144,15 +146,15 @@ export function buildMonthlyView(
     const category = String(inv.category || '');
 
     if (isSalesInvoice(inv) && inYearMonth(date, prevYm)) {
-      salesLines.push({ id: inv.id, date, title, amount, bucket: 'sales', category });
+      salesLines.push({ id: inv.id, date, sortKey: bookDateSortKey(date, inv.created_at), title, amount, bucket: 'sales', category });
       return;
     }
     if (isSubcontractorInvoice(inv) && inYearMonth(date, prevYm)) {
-      subcontractorLines.push({ id: inv.id, date, title, amount, bucket: 'subcontractor', category });
+      subcontractorLines.push({ id: inv.id, date, sortKey: bookDateSortKey(date, inv.created_at), title, amount, bucket: 'subcontractor', category });
       return;
     }
     if (isPersonnelPay(inv) && String(inv.status || '') === 'paid' && isPersonnelForPrevHakedis(date, prevYm, ym)) {
-      personnelLines.push({ id: inv.id, date, title, amount, bucket: 'personnel', category: 'salary_payroll' });
+      personnelLines.push({ id: inv.id, date, sortKey: bookDateSortKey(date, inv.created_at), title, amount, bucket: 'personnel', category: 'salary_payroll' });
       return;
     }
     if (isOperatingOutflow(inv) && inYearMonth(date, prevYm)) {
@@ -160,6 +162,7 @@ export function buildMonthlyView(
       monthOutLines.push({
         id: inv.id,
         date,
+        sortKey: bookDateSortKey(date, inv.created_at),
         title,
         amount,
         bucket: card ? 'card' : 'cash',
@@ -168,7 +171,7 @@ export function buildMonthlyView(
     }
   });
 
-  const byDateDesc = (a: MonthlyViewLine, b: MonthlyViewLine) => (b.date || '').localeCompare(a.date || '');
+  const byDateDesc = (a: MonthlyViewLine, b: MonthlyViewLine) => (b.sortKey || b.date || '').localeCompare(a.sortKey || a.date || '');
   salesLines.sort(byDateDesc);
   subcontractorLines.sort(byDateDesc);
   personnelLines.sort(byDateDesc);

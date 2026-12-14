@@ -5,6 +5,7 @@ import html2canvas from 'html2canvas';
 import { formatMoneyAmountTR, moneyInputValue, roundMoney } from './money';
 import { yearMonthTrLabel } from './disAlim';
 import { writeExcelAoa, excelKeepNumber } from './excelOut';
+import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
 import { rentalPlateKey } from './rentalMath';
 import {
   addFixedCost,
@@ -131,7 +132,8 @@ export default function SpecialPlateReportPage({
   const [lineAmt, setLineAmt] = useState<Record<string, string>>({});
   const [dropped, setDropped] = useState<string[]>([]);
   const [shown, setShown] = useState<SpecialPlateDraft | null>(null);
-  const [shownLines, setShownLines] = useState<{ date: string; kind: string; title: string; amount: number }[]>([]);
+  const [shownLines, setShownLines] = useState<{ date: string; sortDate: string; kind: string; title: string; amount: number }[]>([]);
+  const [masrafSort, setMasrafSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [pdfBusy, setPdfBusy] = useState(false);
   const overrideRef = useRef<any>(null);
   const [newPlate, setNewPlate] = useState('');
@@ -264,11 +266,12 @@ export default function SpecialPlateReportPage({
       .filter(e => !(ov.droppedExpenseIds || []).includes(e.id))
       .map(e => ({
         date: formatDateTR(e.date),
+        sortDate: e.sortKey || e.date,
         kind: masrafCategoryLabel(e.category),
         title: e.title,
         amount: ov.expenseAmounts && ov.expenseAmounts[e.id] != null ? ov.expenseAmounts[e.id] : e.amount
       }));
-    fixed.forEach(c => lines.push({ date: yearMonthTrLabel(ym), kind: 'Elle ek', title: c.label, amount: c.amount }));
+    fixed.forEach(c => lines.push({ date: yearMonthTrLabel(ym), sortDate: ym, kind: 'Elle ek', title: c.label, amount: c.amount }));
     if (canEdit) {
       const next = setMonthOverride(settings, plate, ym, ov);
       saveSpecialPlateSettings(next);
@@ -677,14 +680,19 @@ export default function SpecialPlateReportPage({
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
                 <tr>
-                  <th className="py-2 px-3">Tarih</th>
-                  <th className="py-2 px-3">Tür</th>
-                  <th className="py-2 px-3">Açıklama</th>
-                  <th className="py-2 px-3 text-right">Tutar</th>
+                  <SortTh className="py-2 px-3" label="Tarih" field="date" sort={masrafSort} onSort={setMasrafSort} firstDir="desc" />
+                  <SortTh className="py-2 px-3" label="Tür" field="kind" sort={masrafSort} onSort={setMasrafSort} />
+                  <SortTh className="py-2 px-3" label="Açıklama" field="title" sort={masrafSort} onSort={setMasrafSort} />
+                  <SortTh className="py-2 px-3" label="Tutar" field="amount" sort={masrafSort} onSort={setMasrafSort} align="right" firstDir="desc" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {shownLines.map((e, i) => (
+                {sortByColumn(shownLines, masrafSort, {
+                  date: (e) => e.sortDate,
+                  kind: (e) => e.kind,
+                  title: (e) => e.title,
+                  amount: (e) => e.amount
+                }).map((e, i) => (
                   <tr key={`${e.title}-${i}`}>
                     <td className="py-2 px-3 whitespace-nowrap">{e.date}</td>
                     <td className="py-2 px-3">{e.kind}</td>

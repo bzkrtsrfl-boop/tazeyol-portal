@@ -16,6 +16,7 @@ import {
 } from './incomingHakedis';
 import { formatMoneyAmountTR, formatMoneyTR, roundMoney } from './money';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
+import { bookDateSortKey } from './listOrder';
 import { matchScanCard, scanIncomingFile } from './incomingScan';
 import { previousYearMonth } from './disAlim';
 
@@ -121,7 +122,7 @@ export default function GelenFaturalarPage({
   const [scanBusy, setScanBusy] = useState(false);
   const [scanNote, setScanNote] = useState('');
   const [q, setQ] = useState('');
-  const [sort, setSort] = useState<ColumnSort>({ field: 'name', dir: 'asc' });
+  const [sort, setSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [openGap, setOpenGap] = useState<string | null>(null);
   const [newCardOpen, setNewCardOpen] = useState(false);
@@ -576,7 +577,7 @@ export default function GelenFaturalarPage({
     return sortByColumn(filtered, sort, {
       name: r => String(r.contractor_name || ''),
       no: r => String(r.invoice_no || ''),
-      date: r => String(r.issue_date || '').slice(0, 10),
+      date: r => bookDateSortKey(String(r.issue_date || '').slice(0, 10), r.created_at),
       net: r => Number(r.net_amount) || 0,
       gross: r => Number(r.gross_amount) || 0,
       send: r => String(r.send_kind || '')

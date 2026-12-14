@@ -3,14 +3,13 @@ import { Calendar, ChevronRight } from 'lucide-react';
 import { yearMonthTrLabel } from './disAlim';
 import { formatMoneyAmountTR } from './money';
 import { buildMonthlyView, type MonthlyViewLine } from './monthlyView';
+import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
 
 type Props = {
   invoices: any[];
   cleanNumber: (v: any) => number;
   formatDateTR: (d: any) => string;
 };
-
-const PIE_COLORS = ['#2563eb', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#f97316', '#64748b', '#db2777'];
 
 function money(n: number) {
   return formatMoneyAmountTR(n);
@@ -25,19 +24,25 @@ function LineTable({
   formatDateTR: (d: any) => string;
   empty: string;
 }) {
-  const total = rows.reduce((s, l) => s + l.amount, 0);
+  const [sort, setSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
+  const view = sortByColumn(rows, sort, {
+    date: (l) => l.sortKey || l.date,
+    title: (l) => l.title,
+    amount: (l) => l.amount
+  });
+  const total = view.reduce((s, l) => s + l.amount, 0);
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-xs border-collapse">
         <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
           <tr>
-            <th className="py-2 px-3">Tarih</th>
-            <th className="py-2 px-3">Açıklama</th>
-            <th className="py-2 px-3 text-right">Tutar</th>
+            <SortTh className="py-2 px-3" label="Tarih" field="date" sort={sort} onSort={setSort} firstDir="desc" />
+            <SortTh className="py-2 px-3" label="Açıklama" field="title" sort={sort} onSort={setSort} />
+            <SortTh className="py-2 px-3" label="Tutar" field="amount" sort={sort} onSort={setSort} align="right" firstDir="desc" />
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          {rows.map((l, i) => (
+          {view.map((l, i) => (
             <tr key={String(l.id) + '-' + i}>
               <td className="py-2 px-3 whitespace-nowrap">{formatDateTR(l.date)}</td>
               <td className="py-2 px-3">
@@ -95,10 +100,10 @@ function FoldBlock({
         onClick={onToggle}
         className="w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50 transition"
       >
-        <ChevronRight className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
-        <span className="flex-1 min-w-0 text-sm font-bold text-slate-800 truncate">{title}</span>
-        <span className="text-[11px] text-slate-400 shrink-0">{rows.length} kayıt</span>
-        <span className="text-sm font-black tabular-nums text-slate-900 shrink-0">{money(total)} ₺</span>
+        <ChevronRight className={`w-4 h-4 text-[#009fe3] shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
+        <span className="flex-1 min-w-0 text-sm font-bold text-[#0f2744] truncate">{title}</span>
+        <span className="text-[11px] text-[#7eb0cc] shrink-0">{rows.length} kayıt</span>
+        <span className="text-sm font-black tabular-nums text-[#0f2744] shrink-0">{money(total)} ₺</span>
       </button>
       {open && (
         <div className="border-t border-slate-100">
@@ -116,31 +121,7 @@ export default function MonthlyViewPage({ invoices, cleanNumber, formatDateTR }:
   const model = useMemo(() => buildMonthlyView(invoices, ym, cleanNumber), [invoices, ym, cleanNumber]);
   const girdi = Math.max(0, model.salesTotal);
   const cikti = Math.max(0, model.giderler);
-  const flowTotal = girdi + cikti;
-  const girdiShare = flowTotal > 0 ? (girdi / flowTotal) * 100 : 50;
   const barMax = Math.max(girdi, cikti, 1);
-
-  let pieAcc = 0;
-  const pieStops = model.pieRows.map((r, i) => {
-    const pct = model.giderler > 0 ? (r.amount / model.giderler) * 100 : 0;
-    const from = pieAcc;
-    pieAcc += pct;
-    return { ...r, color: PIE_COLORS[i % PIE_COLORS.length], from, to: pieAcc, pct };
-  });
-  const pieCss = pieStops.length
-    ? `conic-gradient(${pieStops.map(s => `${s.color} ${s.from.toFixed(2)}% ${s.to.toFixed(2)}%`).join(', ')})`
-    : '#e2e8f0';
-  const pieMain = pieStops.filter(s => s.pct >= 1).slice(0, 6);
-  const pieRestAmt = pieStops.filter(s => !pieMain.includes(s)).reduce((s, r) => s + r.amount, 0);
-  const pieLegend = pieRestAmt > 0.009
-    ? [...pieMain, {
-        key: 'diger',
-        label: 'Diğer',
-        amount: pieRestAmt,
-        color: '#94a3b8',
-        pct: model.giderler > 0 ? (pieRestAmt / model.giderler) * 100 : 0
-      }]
-    : pieMain;
 
   const monthOptions = useMemo(() => {
     const set = new Set<string>();
@@ -179,81 +160,41 @@ export default function MonthlyViewPage({ invoices, cleanNumber, formatDateTR }:
         </label>
       </div>
 
-      <div className="rounded-2xl bg-slate-50 border border-slate-100 p-5 flex flex-col sm:flex-row items-center gap-8">
-        <div className="relative w-36 h-36 shrink-0">
-          <div
-            className="w-full h-full rounded-full"
-            style={{ background: `conic-gradient(#10b981 0% ${girdiShare}%, #fb7185 ${girdiShare}% 100%)` }}
-          />
-          <div className="absolute inset-7 rounded-full bg-white flex flex-col items-center justify-center text-center px-2">
-            <span className="text-[10px] font-bold text-slate-400 tracking-wider">NET</span>
-            <span className={`text-sm font-black leading-tight ${model.net >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-              {model.net >= 0 ? '+' : ''}{money(model.net)}
-            </span>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rounded-2xl border border-[#d7e6f2] bg-white px-4 py-3">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b7c99]">Satışlar</div>
+          <div className="text-2xl font-black tabular-nums text-[#0f2744] mt-1">{money(girdi)} ₺</div>
+          <div className="mt-3 h-1.5 w-14 rounded-full bg-[#d7eef8] overflow-hidden">
+            <div className="h-full bg-[#009fe3]" style={{ width: `${(girdi / barMax) * 100}%` }} />
+          </div>
+          <p className="text-[10px] text-[#7eb0cc] mt-2">{model.prevLabel} faturaları</p>
+        </div>
+        <div className="rounded-2xl border border-[#d7e6f2] bg-white px-4 py-3">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b7c99]">Giderler</div>
+          <div className="text-2xl font-black tabular-nums text-[#0f2744] mt-1">{money(cikti)} ₺</div>
+          <div className="mt-3 h-1.5 w-14 rounded-full bg-[#d7eef8] overflow-hidden">
+            <div className="h-full bg-[#0f2744]" style={{ width: `${(cikti / barMax) * 100}%` }} />
           </div>
         </div>
-        <div className="flex-1 w-full space-y-5">
-          <div>
-            <div className="flex justify-between items-baseline text-xs font-bold mb-1.5">
-              <span className="text-emerald-700 uppercase tracking-wider">Satışlar</span>
-              <span className="text-emerald-800 text-sm tabular-nums">{money(girdi)} ₺</span>
-            </div>
-            <div className="h-4 rounded-full bg-slate-200 overflow-hidden">
-              <div className="h-full rounded-full bg-emerald-500" style={{ width: `${(girdi / barMax) * 100}%` }} />
-            </div>
-            <p className="text-[10px] text-slate-400 mt-1">{model.prevLabel} satış faturaları</p>
-          </div>
-          <div>
-            <div className="flex justify-between items-baseline text-xs font-bold mb-1.5">
-              <span className="text-rose-700 uppercase tracking-wider">Giderler</span>
-              <span className="text-rose-800 text-sm tabular-nums">{money(cikti)} ₺</span>
-            </div>
-            <div className="h-4 rounded-full bg-slate-200 overflow-hidden">
-              <div className="h-full rounded-full bg-rose-400" style={{ width: `${(cikti / barMax) * 100}%` }} />
-            </div>
-            <p className="text-[10px] text-slate-400 mt-1">
-              {model.prevLabel}: taşeron {money(model.subcontractorTotal)} · personel {money(model.personnelTotal)} · kasa {money(model.cashOutTotal)} · kart {money(model.cardOutTotal)}
-            </p>
+        <div className="rounded-2xl border border-[#009fe3]/30 bg-[#f3f9fc] px-4 py-3">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#009fe3]">Net</div>
+          <div className="text-3xl font-black tabular-nums text-[#009fe3] mt-1">
+            {model.net < 0 ? '−' : ''}{money(Math.abs(model.net))} ₺
           </div>
         </div>
       </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-        <div className="rounded-2xl border border-slate-200 px-4 py-3">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Net</span>
-          <div className={`text-2xl font-black tabular-nums mt-1 ${model.net >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
-            {model.net >= 0 ? '' : '−'}{money(Math.abs(model.net))} ₺
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {[
+          ['Taşeron', model.subcontractorTotal],
+          ['Personel', model.personnelTotal],
+          ['Kasa', model.cashOutTotal],
+          ['Kart', model.cardOutTotal]
+        ].map(([label, amount]) => (
+          <div key={String(label)} className="rounded-xl border border-[#d7e6f2] px-3 py-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[#7eb0cc]">{label}</div>
+            <div className="text-sm font-black tabular-nums text-[#0f2744] mt-0.5">{money(Number(amount))} ₺</div>
           </div>
-          <div className="mt-2 flex gap-6 text-[11px]">
-            <div>
-              <span className="text-slate-400">Satışlar </span>
-              <b className="text-emerald-700 tabular-nums">{money(model.salesTotal)} ₺</b>
-            </div>
-            <div>
-              <span className="text-slate-400">Giderler </span>
-              <b className="text-rose-700 tabular-nums">{money(model.giderler)} ₺</b>
-            </div>
-          </div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 px-4 py-3">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Gider dağılımı</span>
-          <div className="flex items-start gap-3 mt-2">
-            <div className="w-16 h-16 rounded-full shrink-0 border border-slate-100" style={{ background: pieCss }} />
-            <div className="flex-1 min-w-0 space-y-0.5">
-              {pieLegend.map(s => (
-                <div key={s.key} className="grid grid-cols-[minmax(0,1fr)_auto_2.25rem] items-center gap-x-2 text-[11px] leading-5">
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="w-2 h-2 rounded-full shrink-0 inline-block" style={{ background: s.color }} />
-                    <span className="text-slate-700 truncate">{s.label}</span>
-                  </span>
-                  <span className="tabular-nums font-semibold text-slate-800 whitespace-nowrap">{money(s.amount)} ₺</span>
-                  <span className="tabular-nums font-semibold text-slate-600 text-right">{s.pct.toFixed(0)}%</span>
-                </div>
-              ))}
-              {!pieLegend.length && <span className="text-xs text-slate-400">O ay gider yok.</span>}
-            </div>
-          </div>
-        </div>
+        ))}
       </div>
 
       <div className="space-y-2">

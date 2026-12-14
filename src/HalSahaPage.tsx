@@ -4,6 +4,7 @@ import { supabase } from './supabase';
 import { formatMoneyAmountTR } from './money';
 import PortalInput from './PortalInput';
 import { buildHalCari, cmpHalMove, halHandoverBookDate, isHalCariOnly, isHalFirmActive, isHalKasaOnly, isHalMerkezTahsil, personelKasaFrom, seferTotal, type HalMoveSortField } from './halSaha';
+import { bookDateSortKey } from './listOrder';
 
 function daysAgo(dateStr: string) {
   const d = new Date(`${dateStr}T00:00:00`);
@@ -101,6 +102,7 @@ function HalSahaPage({
       .map((e: any) => ({
         id: e.id,
         date: String(e.entry_date).slice(0, 10),
+        created_at: e.created_at,
         kind: 'nakit' as const,
         who: e.firm_name,
         note: String(e.notes || '').replace(/\s*\[(DRIVE-GIRIS|KASA-TAHSIL|AKTARIM-KASA|AKTARIM-CARI)\]/g, '').trim(),
@@ -111,6 +113,7 @@ function HalSahaPage({
       id: h.id,
       invoice_id: h.invoice_id,
       date: halHandoverBookDate(h),
+      created_at: h.created_at,
       kind: 'teslim' as const,
       who: '',
       note: h.note || 'Merkeze teslim',
@@ -125,7 +128,7 @@ function HalSahaPage({
       else if (kasaSort.field === 'note') cmp = String(a.note || '').localeCompare(String(b.note || ''), 'tr', { sensitivity: 'base' });
       else if (kasaSort.field === 'inAmt') cmp = a.inAmt - b.inAmt;
       else if (kasaSort.field === 'outAmt') cmp = a.outAmt - b.outAmt;
-      else cmp = String(a.date || '').localeCompare(String(b.date || ''));
+      else cmp = bookDateSortKey(a.date, a.created_at).localeCompare(bookDateSortKey(b.date, b.created_at));
       if (cmp === 0) cmp = String(a.id || '').localeCompare(String(b.id || ''));
       return kasaSort.dir === 'asc' ? cmp : -cmp;
     });

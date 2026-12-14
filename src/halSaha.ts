@@ -1,3 +1,5 @@
+import { bookDateSortKey } from './listOrder';
+
 export function seferTotal(bedel: number, vat: boolean) {
   const b = Number(bedel) || 0;
   return vat ? Math.round(b * 1.2 * 100) / 100 : b;
@@ -56,7 +58,8 @@ export function cmpHalMove(a: any, b: any, field: HalMoveSortField, cleanNumber:
   if (field === 'note') return cleanHalNote(a.notes).localeCompare(cleanHalNote(b.notes), 'tr', { sensitivity: 'base' });
   if (field === 'sefer') return seferOf(a) - seferOf(b);
   if (field === 'collected') return cleanNumber(a.collected) - cleanNumber(b.collected);
-  return String(a.entry_date || '').localeCompare(String(b.entry_date || ''));
+  return bookDateSortKey(String(a.entry_date || '').slice(0, 10), a.created_at)
+    .localeCompare(bookDateSortKey(String(b.entry_date || '').slice(0, 10), b.created_at));
 }
 
 function pad2(n: number) {

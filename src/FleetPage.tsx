@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, X, Download, Printer } from 'lucide-react';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
+import { bookDateSortKey } from './listOrder';
 import { formatMoneyTR, formatMoneyAmountTR } from './money';
 import {
   calendarDayFromValue,
@@ -101,7 +102,7 @@ function invoicesForPlate(invoices: any[], plate: string) {
 function latestPlateCharge(invoices: any[], plate: string, kind: VehicleChargeKind) {
   const rows = invoicesForPlate(invoices, plate)
     .filter(inv => inferVehicleChargeKind(inv) === kind)
-    .sort((a, b) => String(b.issue_date || b.created_at || '').localeCompare(String(a.issue_date || a.created_at || '')));
+    .sort((a, b) => bookDateSortKey(String(b.issue_date || '').slice(0, 10), b.created_at).localeCompare(bookDateSortKey(String(a.issue_date || '').slice(0, 10), a.created_at)));
   if (!rows.length) return 0;
   return Number(rows[0].total_amount) || 0;
 }
@@ -139,6 +140,7 @@ export default function FleetPage({
   const [openVeh, setOpenVeh] = useState<any | null>(null);
   const [year, setYear] = useState('all');
   const [sort, setSort] = useState<ColumnSort>({ field: 'plate', dir: 'asc' });
+  const [lineSort, setLineSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const sigortaTop = vehicles.reduce((sum, v) => sum + cleanNumber(v.insurance_cost || 0), 0);
   const kaskoTop = vehicles.reduce((sum, v) => sum + cleanNumber(v.kasko_cost || 0), 0);
   const yasalTop = vehicles.reduce((sum, v) => sum + cleanNumber(v.last_mtv_cost || 0) + cleanNumber(v.inspection_cost || 0), 0);
@@ -152,6 +154,7 @@ export default function FleetPage({
         return {
         id: inv.id,
         date: vehicleMovementDate(inv),
+        sortKey: bookDateSortKey(vehicleMovementDate(inv), inv.created_at),
         title: movementTitle(inv, openVeh, kind),
         cat: catLabel(inv),
         kind,
@@ -173,6 +176,7 @@ export default function FleetPage({
       kunye.push({
         id: `kunye-${kind}`,
         date,
+        sortKey: date,
         title,
         cat: vehicleMovementLabel(kind) || title,
         kind,
@@ -194,6 +198,7 @@ export default function FleetPage({
         kunye.push({
           id: 'kunye-mtv',
           date: mtvDate,
+          sortKey: mtvDate,
           title: 'Künye · MTV',
           cat: 'MTV',
           kind: 'mtv',
@@ -203,7 +208,7 @@ export default function FleetPage({
         });
       }
     }
-    return [...invLines, ...kunye].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return [...invLines, ...kunye].sort((a, b) => (b.sortKey || b.date || '').localeCompare(a.sortKey || a.date || ''));
   }, [openVeh, invoices, cleanNumber]);
 
   const years = useMemo(() => {
@@ -215,7 +220,13 @@ export default function FleetPage({
     return [...set].sort().reverse();
   }, [plateLines]);
 
-  const visibleLines = year === 'all' ? plateLines : plateLines.filter(l => l.date.startsWith(year));
+  const yearLines = year === 'all' ? plateLines : plateLines.filter(l => l.date.startsWith(year));
+  const visibleLines = sortByColumn(yearLines, lineSort, {
+    date: (l) => l.sortKey || l.date,
+    cat: (l) => l.cat,
+    title: (l) => l.title,
+    amount: (l) => l.amount
+  });
   const linesTotal = visibleLines.reduce((s, l) => s + l.amount, 0);
   const sabit =
     cleanNumber(openVeh?.insurance_cost) +
@@ -500,10 +511,10 @@ export default function FleetPage({
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200 sticky top-0">
                   <tr>
-                    <th className="py-2 px-3">Tarih</th>
-                    <th className="py-2 px-3">Tür</th>
-                    <th className="py-2 px-3">Açıklama</th>
-                    <th className="py-2 px-3 text-right">Tutar</th>
+                    <SortTh className="py-2 px-3" label="Tarih" field="date" sort={lineSort} onSort={setLineSort} firstDir="desc" />
+                    <SortTh className="py-2 px-3" label="Tür" field="cat" sort={lineSort} onSort={setLineSort} />
+                    <SortTh className="py-2 px-3" label="Açıklama" field="title" sort={lineSort} onSort={setLineSort} />
+                    <SortTh className="py-2 px-3" label="Tutar" field="amount" sort={lineSort} onSort={setLineSort} align="right" firstDir="desc" />
                     {onUnlinkPlate ? <th className="py-2 px-3"></th> : null}
                   </tr>
                 </thead>

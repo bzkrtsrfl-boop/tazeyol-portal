@@ -7,6 +7,7 @@ import {
 import { formatMoneyTR, formatNumTR, roundMoney } from './money';
 import { COMPANY_IDENTITY } from './companyIdentity';
 import { inferVehicleChargeKind } from './vehicleCharge';
+import { bookDateSortKey } from './listOrder';
 
 export const SPECIAL_PLATE_KDV = 0.2;
 const STORAGE_KEY = 'tazeyol.specialPlateReport.v1';
@@ -80,6 +81,7 @@ export type SpecialRentalSnap = {
 export type SpecialExpenseLine = {
   id: string;
   date: string;
+  sortKey?: string;
   category: string;
   title: string;
   amount: number;
@@ -267,13 +269,14 @@ export function invoicesForPlateMonth(invoices: any[], plate: string, ym: string
       return {
         id: String(inv.id || `${inv.invoice_no}-${book}`),
         date: book.slice(0, 10),
+        sortKey: bookDateSortKey(book.slice(0, 10), inv.created_at),
         category: classifyPlateMasraf(inv),
         title: String(inv.invoice_no || inv.description || 'Gider').trim(),
         amount: cleanNumber(inv.total_amount),
         kind: 'masraf' as const
       };
     })
-    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    .sort((a, b) => String(b.sortKey || b.date).localeCompare(String(a.sortKey || a.date)));
 }
 
 export function classifyPlateMasraf(inv: any) {
@@ -366,6 +369,7 @@ export function invoicesForReportMasraf(
     fromInv.push({
       id,
       date: book.slice(0, 10),
+      sortKey: bookDateSortKey(book.slice(0, 10), inv.created_at),
       category: kind,
       title: POLICY_KINDS.has(kind) ? policyLineTitle(kind, veh, fallback) : fallback,
       amount: cleanNumber(inv.total_amount),
@@ -381,7 +385,7 @@ export function invoicesForReportMasraf(
     extraSeen.add(k.id);
     return true;
   });
-  return [...fromInv, ...extraUnique].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return [...fromInv, ...extraUnique].sort((a, b) => String(b.sortKey || b.date).localeCompare(String(a.sortKey || a.date)));
 }
 
 export function expenseKindLabel(kind: SpecialExpenseLine['kind']) {

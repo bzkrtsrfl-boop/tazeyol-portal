@@ -6,6 +6,8 @@ import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { supabase } from './supabase';
 import { COMPANY_IDENTITY } from './companyIdentity';
+import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
+import { bookDateSortKey } from './listOrder';
 import {
   DIS_ALIM_KINDS,
   DIS_ALIM_STATUSES,
@@ -76,6 +78,7 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
   const [allMonths, setAllMonths] = useState(false);
   const [kindFilter, setKindFilter] = useState<'' | DisAlimKind>('');
   const [search, setSearch] = useState('');
+  const [listSort, setListSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [busy, setBusy] = useState(false);
@@ -98,19 +101,22 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
 
   const listed = useMemo(() => {
     const term = search.trim().toLocaleUpperCase('tr-TR');
-    return [...(rows || [])]
-      .filter((r: any) => {
-        if (!allMonths && disAlimLineYm(r) !== ym) return false;
-        if (kindFilter && r.kind !== kindFilter) return false;
-        if (!term) return true;
-        const blob = `${r.unit_name || ''} ${r.waybill_no || ''} ${r.supplier_invoice_no || ''} ${r.migros_invoice_no || ''} ${r.subject || ''} ${r.alkan_invoice_no || ''}`.toLocaleUpperCase('tr-TR');
-        return blob.includes(term);
-      })
-      .sort((a: any, b: any) =>
-        disAlimLineDate(b).localeCompare(disAlimLineDate(a))
-        || String(a.kind).localeCompare(String(b.kind))
-      );
-  }, [rows, ym, allMonths, kindFilter, search]);
+    const filtered = [...(rows || [])].filter((r: any) => {
+      if (!allMonths && disAlimLineYm(r) !== ym) return false;
+      if (kindFilter && r.kind !== kindFilter) return false;
+      if (!term) return true;
+      const blob = `${r.unit_name || ''} ${r.waybill_no || ''} ${r.supplier_invoice_no || ''} ${r.migros_invoice_no || ''} ${r.subject || ''} ${r.alkan_invoice_no || ''}`.toLocaleUpperCase('tr-TR');
+      return blob.includes(term);
+    });
+    return sortByColumn(filtered, listSort, {
+      kind: (r: any) => disAlimKindMeta(r.kind).label,
+      date: (r: any) => bookDateSortKey(disAlimLineDate(r), r.created_at),
+      unit: (r: any) => String(r.unit_name || ''),
+      net: (r: any) => cleanNumber(r.net_amount),
+      fee: (r: any) => disAlimFee(r.kind, r.net_amount),
+      status: (r: any) => disAlimStatusLabel(r.status)
+    });
+  }, [rows, ym, allMonths, kindFilter, search, listSort, cleanNumber]);
 
   const viewedMonthRows = useMemo(
     () => (rows || []).filter((r: any) => disAlimLineYm(r) === ym),
@@ -443,12 +449,12 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 bg-slate-50 text-slate-500 font-bold">
                 <tr>
-                  <th className="py-2 px-3">Tür</th>
-                  <th className="py-2 px-3">Tarih</th>
-                  <th className="py-2 px-3">Birim / belge</th>
-                  <th className="py-2 px-3 text-right">KDV’siz</th>
-                  <th className="py-2 px-3 text-right">Pay</th>
-                  <th className="py-2 px-3">Durum</th>
+                  <SortTh className="py-2 px-3" label="Tür" field="kind" sort={listSort} onSort={setListSort} />
+                  <SortTh className="py-2 px-3" label="Tarih" field="date" sort={listSort} onSort={setListSort} firstDir="desc" />
+                  <SortTh className="py-2 px-3" label="Birim / belge" field="unit" sort={listSort} onSort={setListSort} />
+                  <SortTh className="py-2 px-3" label="KDV’siz" field="net" sort={listSort} onSort={setListSort} align="right" firstDir="desc" />
+                  <SortTh className="py-2 px-3" label="Pay" field="fee" sort={listSort} onSort={setListSort} align="right" firstDir="desc" />
+                  <SortTh className="py-2 px-3" label="Durum" field="status" sort={listSort} onSort={setListSort} />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

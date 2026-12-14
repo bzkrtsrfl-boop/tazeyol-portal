@@ -121,6 +121,7 @@ import DisAlimPage from './DisAlimPage';
 import { disAlimFee, disAlimLineYm } from './disAlim';
 import { alkanFiloPlateKeys, filoVisibleDepots, filoWorkDepots, mergeFiloDepots, plateKey as filoPlateKey, type FiloDepotId } from './tripFilo';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
+import { bookDateSortKey } from './listOrder';
 import { formatMoneyTR, formatNumTR, moneyInputValue, roundMoney } from './money';
 import { writeExcelAoa, excelKeepNumber } from './excelOut';
 import { inferVehicleChargeKind, stripVehicleChargeTags, vehicleChargeTag, type VehicleChargeKind } from './vehicleCharge';
@@ -916,6 +917,26 @@ function salaryPaidFromTill(inv: any) {
 
 function salaryPayVisibleTitle(no: string) {
   return String(no || '').replace(/\s*\|\|kalem:\S+/g, '').trim();
+}
+
+function creditCardPaymentTitle(invoiceNo: string, cards: any[]) {
+  const no = String(invoiceNo || '');
+  const starred = no.match(/\*{2,}\s*(\d{4})(?!\d)/);
+  const cardsWith4 = (cards || []).map((c: any) => ({
+    name: String(c?.card_name || '').trim(),
+    last4: String(c?.last_four_digits || '').replace(/\D/g, '').slice(-4)
+  })).filter(c => c.last4.length === 4);
+  let last4 = starred?.[1] || '';
+  if (!last4) {
+    const hits = cardsWith4.filter(c => new RegExp(`(^|\\D)${c.last4}(\\D|$)`).test(no));
+    const named = hits.filter(c => c.name.length >= 4 && no.toLocaleLowerCase('tr-TR').includes(c.name.toLocaleLowerCase('tr-TR')));
+    const pool = named.length ? named : hits;
+    pool.sort((a, b) => b.name.length - a.name.length);
+    if (pool[0] && (pool.length === 1 || pool[0].name.length > (pool[1]?.name.length || 0) || pool[0].last4 === pool[1]?.last4)) {
+      last4 = pool[0].last4;
+    }
+  }
+  return last4 ? `KK ödemesi · **** ${last4}` : 'KK ödemesi';
 }
 
 function salaryPayKalem(inv: any): { key: string; amount: number }[] | null {
@@ -1993,8 +2014,8 @@ export default function App() {
   const [expenseSortField, setExpenseSortField] = useState<'invoice_no' | 'issue_date' | 'total_amount'>('issue_date');
   const [expenseSortOrder, setExpenseSortOrder] = useState<'asc' | 'desc'>('desc');
   const [futurePlansOpen, setFuturePlansOpen] = useState(false);
-  const [incomeInSort, setIncomeInSort] = useState<ColumnSort>({ field: 'date', dir: 'asc' });
-  const [incomeOutSort, setIncomeOutSort] = useState<ColumnSort>({ field: 'date', dir: 'asc' });
+  const [incomeInSort, setIncomeInSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
+  const [incomeOutSort, setIncomeOutSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [incomeGiderKalemFilter, setIncomeGiderKalemFilter] = useState<string | null>(null);
   const [collectionSort, setCollectionSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [overdueInspectionAlertOpen, setOverdueInspectionAlertOpen] = useState(true);
@@ -4441,6 +4462,7 @@ export default function App() {
     type CashLine = {
       id: any;
       date: string;
+      at: number;
       label: string;
       title: string;
       inflow: number;
@@ -4449,6 +4471,12 @@ export default function App() {
       kind: 'live' | 'ghost' | 'open';
     };
     const txs: CashLine[] = [];
+    const movementAt = (inv: any, bookDate: string) => {
+      const key = bookDateSortKey(bookDate, inv?.created_at);
+      if (key.length <= 10) return 0;
+      const t = Date.parse(String(inv?.created_at || ''));
+      return Number.isFinite(t) ? t : 0;
+    };
     const pushInv = (inv: any, inflow: number, outflow: number, bookDate?: string) => {
       const date = sanitizeDate(bookDate || inv.issue_date);
       if (!date) return;
@@ -4459,12 +4487,9 @@ export default function App() {
       const bank = inflow > 0 ? isBankaNakitDisiGiris(inv) : isBankaNakitDisiCikis(inv);
       const label = labelOf(inv, inflow);
       if (cat === 'credit_card_payment') {
-        const no = title;
-        const card = (dbCreditCards || []).find((c: any) => no.includes(String(c.card_name || '')) || (c.last_four_digits && no.includes(String(c.last_four_digits))));
-        const last4 = String(card?.last_four_digits || '').replace(/\D/g, '').slice(-4);
-        title = `${card?.card_name || no} · ${last4 ? `**** ${last4}` : 'kart no yok'} · Nakit ödeme yapıldı`;
+        title = creditCardPaymentTitle(title, dbCreditCards);
       }
-      txs.push({ id: inv.id, date, label, title, inflow, outflow, bank, kind: 'live' });
+      txs.push({ id: inv.id, date, at: movementAt(inv, date), label, title, inflow, outflow, bank, kind: 'live' });
     };
     cashInRows.forEach((inv: any) => pushInv(inv, cleanNumber(inv.total_amount), 0, cashIssueDate(inv)));
     cashOutRows.forEach((inv: any) => pushInv(inv, 0, cleanNumber(inv.total_amount), cashPayDate(inv)));
@@ -4480,6 +4505,7 @@ export default function App() {
     events.push({
       id: 'open',
       date: from < cashStartDate ? cashStartDate : from,
+      at: 0,
       label: 'Kasa açılış',
       title: `${formatDateTR(cashStartDate)} kasa açılışı. Tahsilat girer, ödeme çıkar.`,
       inflow: 0,
@@ -4488,7 +4514,7 @@ export default function App() {
       kind: 'open'
     });
     const rank = (k: CashLine['kind']) => (k === 'ghost' ? 0 : k === 'open' ? 1 : 2);
-    events.sort((a, b) => a.date.localeCompare(b.date) || rank(a.kind) - rank(b.kind) || a.title.localeCompare(b.title, 'tr'));
+    events.sort((a, b) => a.date.localeCompare(b.date) || rank(a.kind) - rank(b.kind) || a.at - b.at || String(a.id).localeCompare(String(b.id)));
 
     let run = startBal;
     const lines = events.map(t => {
@@ -4528,7 +4554,10 @@ export default function App() {
       .map((line, i) => ({ line, i }))
       .sort((a, b) => {
         let cmp = 0;
-        if (key === 'date') cmp = String(a.line.date).localeCompare(String(b.line.date));
+        if (key === 'date') {
+          cmp = String(a.line.date).localeCompare(String(b.line.date));
+          if (cmp === 0) cmp = (Number(a.line.at) || 0) - (Number(b.line.at) || 0);
+        }
         else if (key === 'label' || key === 'title') cmp = String(a.line[key] || '').localeCompare(String(b.line[key] || ''), 'tr');
         else cmp = num(a.line) - num(b.line);
         if (cmp === 0) return a.i - b.i;
@@ -4736,7 +4765,7 @@ export default function App() {
   const selectedCariLedger = useMemo(() => {
     if (!selectedCariCustomer) return [];
     const belongs = (inv: any) => invoiceBelongsToCustomer(inv, selectedCariCustomer, dbCustomers, dbInvoices);
-    const lines: { date: string; type: string; title: string; debit: number; credit: number }[] = [];
+    const lines: { date: string; type: string; title: string; debit: number; credit: number; at?: string }[] = [];
 
     const migros = isMainMigrosName(selectedCariCustomer.name);
     dbInvoices.filter(belongs).forEach(inv => {
@@ -4744,14 +4773,14 @@ export default function App() {
       const date = sanitizeDate(inv.issue_date || inv.created_at) || '';
       const title = String(inv.invoice_no || '');
       if (isCrcSalesInvoiceDoc(inv) || looksLikeSalesInvoiceNo(title) || inv.category === 'freight_sales') {
-        lines.push({ date, type: 'Satış faturası', title, debit: amt, credit: 0 });
+        lines.push({ date, type: 'Satış faturası', title, debit: amt, credit: 0, at: inv.created_at });
         return;
       }
       if (inv.category === 'customer_advance' || inv.category === 'customer_collection' || isCrcTahsilatDoc(inv)) {
         if (isEArchiveNoiseTitle(title)) return;
         if (migros && date && date <= MIGROS_BANK_LOCK_UNTIL) return;
         if (migros && isSalesDocumentClone(inv)) return;
-        lines.push({ date, type: 'Tahsilat', title, debit: 0, credit: amt });
+        lines.push({ date, type: 'Tahsilat', title, debit: 0, credit: amt, at: inv.created_at });
       }
     });
     if (migros) {
@@ -4766,7 +4795,7 @@ export default function App() {
       });
     }
 
-    lines.sort((a, b) => a.date.localeCompare(b.date));
+    lines.sort((a, b) => bookDateSortKey(a.date, a.at).localeCompare(bookDateSortKey(b.date, b.at)) || a.title.localeCompare(b.title, 'tr'));
     let running = 0;
     return lines.map(line => {
       running += line.debit - line.credit;
@@ -4804,6 +4833,10 @@ export default function App() {
       if (salesSortConfig.key === 'total_amount') {
         valA = cleanNumber(valA);
         valB = cleanNumber(valB);
+      } else if (salesSortConfig.key === 'issue_date' || salesSortConfig.key === 'due_date') {
+        const stamp = salesSortConfig.key === 'issue_date' ? 'issue_date' : 'due_date';
+        valA = bookDateSortKey(sanitizeDate(a[stamp]) || String(a[stamp] || '').slice(0, 10), a.created_at);
+        valB = bookDateSortKey(sanitizeDate(b[stamp]) || String(b[stamp] || '').slice(0, 10), b.created_at);
       }
 
       if (valA < valB) return salesSortConfig.direction === 'asc' ? -1 : 1;
@@ -4921,7 +4954,7 @@ export default function App() {
       lines.push({ ...line, balance: running });
     };
 
-    const events: Omit<SheetLine, 'balance'>[] = [];
+    const events: (Omit<SheetLine, 'balance'> & { at?: string })[] = [];
     months.forEach(ym => {
       const label = yearMonthTrLabel(ym);
       const posted = `${addYearMonth(ym, 1)}-01`;
@@ -4951,6 +4984,7 @@ export default function App() {
           if (!d || d.slice(0, 7) !== ym) return;
           events.push({
             date: d,
+            at: tx.created_at,
             type: tx.type === 'bonus' ? 'Sefer / prim' : 'Münferit avans',
             title: tx.title || (tx.type === 'bonus' ? 'Prim' : 'Avans'),
             earn: tx.type === 'bonus' ? tot : 0,
@@ -4981,7 +5015,7 @@ export default function App() {
         const tot = cleanNumber(a.total_amount);
         if (a.payment_type === 'employee_bonus') {
           if (!d || d.slice(0, 7) !== ym) return;
-          events.push({ date: d, type: 'Kasa prim', title: a.description || a.reason || 'Kasa primi', earn: tot, cut: 0, kind: 'hak' });
+          events.push({ date: d, at: a.created_at, type: 'Kasa prim', title: a.description || a.reason || 'Kasa primi', earn: tot, cut: 0, kind: 'hak' });
           return;
         }
         const inst = Math.max(1, Number(a.total_installments) || 1);
@@ -5005,6 +5039,7 @@ export default function App() {
         const remaining = a.remaining_amount === null || a.remaining_amount === undefined ? tot : cleanNumber(a.remaining_amount);
         events.push({
           date: d,
+          at: a.created_at,
           type: 'Kasa avans',
           title: a.description || a.reason || 'Kasa avansı',
           earn: 0,
@@ -5019,6 +5054,7 @@ export default function App() {
         const till = salaryPaidFromTill(inv);
         events.push({
           date: d,
+          at: inv.created_at,
           type: till ? 'Kasa ödemesi' : 'Banka ödemesi',
           title: salaryPayVisibleTitle(inv.invoice_no || '') || 'Maaş',
           earn: 0,
@@ -5027,7 +5063,7 @@ export default function App() {
         });
       });
     });
-    events.sort((a, b) => a.date.localeCompare(b.date) || a.type.localeCompare(b.type, 'tr') || a.title.localeCompare(b.title, 'tr'));
+    events.sort((a, b) => bookDateSortKey(a.date, a.at).localeCompare(bookDateSortKey(b.date, b.at)) || a.type.localeCompare(b.type, 'tr') || a.title.localeCompare(b.title, 'tr'));
     if (months.length) {
       const first = months[0];
       const opening = balanceBefore(first);
@@ -5953,7 +5989,8 @@ export default function App() {
         } else if (expenseSortField === 'total_amount') {
           cmp = cleanNumber(a.total_amount) - cleanNumber(b.total_amount);
         } else {
-          cmp = parseDate(bookDay(a) || a.issue_date) - parseDate(bookDay(b) || b.issue_date);
+          cmp = bookDateSortKey(bookDay(a) || sanitizeDate(a.issue_date), a.created_at)
+            .localeCompare(bookDateSortKey(bookDay(b) || sanitizeDate(b.issue_date), b.created_at));
         }
         return expenseSortOrder === 'asc' ? cmp : -cmp;
       });
@@ -11876,8 +11913,6 @@ export default function App() {
           const girdi = Math.max(0, totalCollectedCash);
           const cikti = Math.max(0, totalPeriodPaidExpenses);
           const raporNet = periodProfit;
-          const flowTotal = girdi + cikti;
-          const girdiShare = flowTotal > 0 ? (girdi / flowTotal) * 100 : 50;
           const barMax = Math.max(girdi, cikti, 1);
           const rangeLabel = filterStartDate && filterEndDate ? `${formatDateTR(filterStartDate)} — ${formatDateTR(filterEndDate)}` : 'Tüm dönem';
           const cashLineGetters = {
@@ -11887,13 +11922,13 @@ export default function App() {
           };
           const inLines = sortByColumn(gelirRows.map((inv: any) => ({
             date: formatDateTR(inv.issue_date),
-            sortDate: sanitizeDate(inv.issue_date) || '',
+            sortDate: bookDateSortKey(sanitizeDate(inv.issue_date) || '', inv.created_at),
             title: String(inv.invoice_no || '').trim() || String(inv.category || 'Gelir'),
             amount: cleanNumber(inv.total_amount)
           })), incomeInSort, cashLineGetters);
           const outLines = sortByColumn(giderKalemKayitlar.map((inv: any) => ({
             date: formatDateTR(cashPayDate(inv)),
-            sortDate: cashPayDate(inv) || '',
+            sortDate: bookDateSortKey(cashPayDate(inv) || '', inv.created_at),
             title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
             amount: cleanNumber(inv.total_amount),
             category: String(inv.category || '')
@@ -11997,92 +12032,29 @@ export default function App() {
                 </button>
                       </div>
                       </div>
-            <div className="rounded-2xl bg-slate-50 border border-slate-100 p-5 flex flex-col sm:flex-row items-center gap-8">
-              <div className="relative w-36 h-36 shrink-0">
-                <div
-                  className="w-full h-full rounded-full"
-                  style={{ background: `conic-gradient(#10b981 0% ${girdiShare}%, #fb7185 ${girdiShare}% 100%)` }}
-                />
-                <div className="absolute inset-7 rounded-full bg-white flex flex-col items-center justify-center text-center px-2">
-                  <span className="text-[10px] font-bold text-slate-400 tracking-wider">NET</span>
-                  <span className={`text-sm font-black leading-tight ${raporNet >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                    {raporNet >= 0 ? '+' : ''}{money(raporNet)}
-                  </span>
-                    </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-2xl border border-[#d7e6f2] bg-white px-4 py-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b7c99]">Kasaya giren</div>
+                <div className="text-2xl font-black tabular-nums text-[#0f2744] mt-1">{money(girdi)} ₺</div>
+                <div className="mt-3 h-1.5 w-14 rounded-full bg-[#d7eef8] overflow-hidden">
+                  <div className="h-full bg-[#009fe3]" style={{ width: `${(girdi / barMax) * 100}%` }} />
                 </div>
-              <div className="flex-1 w-full space-y-5">
-                <div>
-                  <div className="flex justify-between items-baseline text-xs font-bold mb-1.5">
-                    <span className="text-emerald-700 uppercase tracking-wider">Kasaya giren</span>
-                    <span className="text-emerald-800 text-sm tabular-nums">{money(girdi)} ₺</span>
               </div>
-                  <div className="h-4 rounded-full bg-slate-200 overflow-hidden">
-                    <div className="h-full rounded-full bg-emerald-500" style={{ width: `${(girdi / barMax) * 100}%` }} />
-                  </div>
+              <div className="rounded-2xl border border-[#d7e6f2] bg-white px-4 py-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#5b7c99]">Kasadan çıkan</div>
+                <div className="text-2xl font-black tabular-nums text-[#0f2744] mt-1">{money(cikti)} ₺</div>
+                <div className="mt-3 h-1.5 w-14 rounded-full bg-[#d7eef8] overflow-hidden">
+                  <div className="h-full bg-[#0f2744]" style={{ width: `${(cikti / barMax) * 100}%` }} />
                 </div>
-                <div>
-                  <div className="flex justify-between items-baseline text-xs font-bold mb-1.5">
-                    <span className="text-rose-700 uppercase tracking-wider">Kasadan çıkan</span>
-                    <span className="text-rose-800 text-sm tabular-nums">{money(cikti)} ₺</span>
-                  </div>
-                  <div className="h-4 rounded-full bg-slate-200 overflow-hidden">
-                    <div className="h-full rounded-full bg-rose-400" style={{ width: `${(cikti / barMax) * 100}%` }} />
-                  </div>
+              </div>
+              <div className="rounded-2xl border border-[#009fe3]/30 bg-[#f3f9fc] px-4 py-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#009fe3]">Net</div>
+                <div className="text-3xl font-black tabular-nums text-[#009fe3] mt-1">
+                  {raporNet < 0 ? '−' : ''}{money(Math.abs(raporNet))} ₺
                 </div>
+                <p className="text-[10px] text-[#5b7c99] mt-2">Kasa. Ödenecek bu kutuya girmez.</p>
               </div>
             </div>
-            {(() => {
-              const pieColors = ['#2563eb', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#f97316', '#64748b'];
-              let pieAcc = 0;
-              const pieStops = giderKalemOzet.rows.map((r, i) => {
-                const pct = giderKalemOzet.total > 0 ? (r.amount / giderKalemOzet.total) * 100 : 0;
-                const from = pieAcc;
-                pieAcc += pct;
-                return { ...r, color: pieColors[i % pieColors.length], from, to: pieAcc, pct };
-              });
-              const pieCss = pieStops.length
-                ? `conic-gradient(${pieStops.map(s => `${s.color} ${s.from.toFixed(2)}% ${s.to.toFixed(2)}%`).join(', ')})`
-                : '#e2e8f0';
-              return (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="rounded-2xl border border-slate-200 p-5 flex flex-col justify-center min-h-[180px]">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Net</span>
-                <div className={`text-3xl sm:text-4xl font-black tabular-nums mt-2 ${raporNet >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
-                  {raporNet >= 0 ? '' : '−'}{money(Math.abs(raporNet))} ₺
-                </div>
-                <div className="mt-4 grid grid-cols-2 gap-2 text-[11px]">
-                  <div>
-                    <span className="text-slate-400 block">Kasaya giren</span>
-                    <b className="text-emerald-700 tabular-nums">{money(girdi)} ₺</b>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">Kasadan çıkan</span>
-                    <b className="text-rose-700 tabular-nums">{money(cikti)} ₺</b>
-                  </div>
-                </div>
-              </div>
-              <div className="rounded-2xl border border-slate-200 p-5">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Gider dağılımı</span>
-                <p className="text-[10px] text-slate-400 mt-0.5">Kasadan çıkan ve bu aralıktaki ödenecek. Kasa çubuğu yalnız çıkan parayı gösterir.</p>
-                <div className="flex items-center gap-4 mt-3">
-                  <div className="w-28 h-28 rounded-full shrink-0 border border-slate-100" style={{ background: pieCss }} />
-                  <div className="flex-1 space-y-1 min-w-0">
-                    {pieStops.slice(0, 6).map(s => (
-                      <div key={s.cat} className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="flex items-center gap-1.5 min-w-0 truncate">
-                          <span className="w-2 h-2 rounded-full shrink-0 inline-block" style={{ background: s.color }} />
-                          <span className="truncate">{s.label}</span>
-                        </span>
-                        <span className="tabular-nums text-slate-600 shrink-0">{s.pct.toFixed(0)}%</span>
-                      </div>
-                    ))}
-                    {!pieStops.length && <span className="text-xs text-slate-400">Bu aralıkta kasa çıkışı yok.</span>}
-                  </div>
-                </div>
-              </div>
-            </div>
-              );
-            })()}
             <div>
               <div className="flex items-end justify-between gap-3 mb-3">
                 <div>
@@ -12097,44 +12069,40 @@ export default function App() {
               {giderKalemOzet.rows.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4">Bu aralıkta kasa çıkışı yok.</p>
               ) : (
-                <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {giderKalemOzet.rows.map(r => {
                     const share = giderKalemOzet.total > 0 ? (r.amount / giderKalemOzet.total) * 100 : 0;
-                    const bar = (r.amount / giderKalemOzet.maxAmt) * 100;
                     const on = incomeGiderKalemFilter === r.cat;
                     const detay = on ? giderKalemDetay(r.cat) : [];
                     return (
                       <div
                         key={r.cat}
-                        className={`rounded-xl border overflow-hidden ${on ? 'border-rose-300 bg-rose-50' : 'border-slate-100 bg-slate-50'}`}
+                        className={`rounded-xl border overflow-hidden ${on ? 'border-[#009fe3] bg-[#f3f9fc]' : 'border-[#d7e6f2] bg-white'}`}
                       >
                         <button
                           type="button"
                           onClick={() => setIncomeGiderKalemFilter(on ? null : r.cat)}
-                          className="w-full text-left px-3 py-2.5 hover:bg-rose-50/80 transition"
+                          className="w-full text-left px-3 py-2.5 hover:bg-[#f3f9fc] transition"
                         >
-                          <div className="flex items-baseline justify-between gap-3 mb-1.5">
-                            <span className="text-xs font-bold text-slate-800">{r.label}</span>
-                            <span className="text-xs font-black tabular-nums text-rose-700 whitespace-nowrap">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="text-xs font-bold text-[#0f2744]">{r.label}</span>
+                            <span className="text-xs font-black tabular-nums text-[#0f2744] whitespace-nowrap">
                               {money(r.amount)} ₺
-                              <span className="text-[10px] font-semibold text-slate-400 ml-1.5">{share.toFixed(0)}%</span>
+                              <span className="text-[10px] font-semibold text-[#7eb0cc] ml-1.5">{share.toFixed(0)}%</span>
                             </span>
-                          </div>
-                          <div className="h-2.5 rounded-full bg-white overflow-hidden border border-rose-100">
-                            <div className="h-full rounded-full bg-rose-400" style={{ width: `${Math.max(bar, 3)}%` }} />
                           </div>
                         </button>
                         {on && (
-                          <div className="border-t border-rose-100 bg-white px-3 py-2 space-y-1.5">
+                          <div className="border-t border-[#d7eef8] bg-white px-3 py-2 space-y-1.5">
                             {detay.map(d => (
                               <div key={String(d.id)} className="flex items-start justify-between gap-3 text-[11px]">
                                 <div className="min-w-0">
-                                  <span className="text-slate-400 mr-2 whitespace-nowrap">{d.date}</span>
-                                  <span className="text-slate-700">{d.title}</span>
-                                  {d.kart ? <span className="ml-1.5 text-purple-600 font-semibold">kart</span> : null}
-                                  {!d.odendi ? <span className="ml-1.5 text-amber-600 font-semibold">ödenecek</span> : null}
+                                  <span className="text-[#7eb0cc] mr-2 whitespace-nowrap">{d.date}</span>
+                                  <span className="text-[#0f2744]">{d.title}</span>
+                                  {d.kart ? <span className="ml-1.5 text-[#009fe3] font-semibold">kart</span> : null}
+                                  {!d.odendi ? <span className="ml-1.5 text-[#5b7c99] font-semibold">ödenecek</span> : null}
                                 </div>
-                                <span className="font-bold tabular-nums text-rose-700 whitespace-nowrap">{money(d.amount)} ₺</span>
+                                <span className="font-bold tabular-nums text-[#0f2744] whitespace-nowrap">{money(d.amount)} ₺</span>
                               </div>
                             ))}
                           </div>
@@ -12151,7 +12119,7 @@ export default function App() {
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
                     <tr>
-                      <SortTh label="Tarih" field="date" sort={incomeInSort} onSort={setIncomeInSort} />
+                      <SortTh label="Tarih" field="date" sort={incomeInSort} onSort={setIncomeInSort} firstDir="desc" />
                       <SortTh label="Açıklama" field="title" sort={incomeInSort} onSort={setIncomeInSort} />
                       <SortTh label="Tutar" field="amount" sort={incomeInSort} onSort={setIncomeInSort} align="right" firstDir="desc" />
                     </tr>
@@ -12161,7 +12129,7 @@ export default function App() {
                       <tr key={'in-' + i}>
                         <td className="py-2 px-3 whitespace-nowrap">{l.date}</td>
                         <td className="py-2 px-3">{l.title}</td>
-                        <td className="py-2 px-3 text-right font-bold text-emerald-700">{money(l.amount)} ₺</td>
+                        <td className="py-2 px-3 text-right font-bold text-[#009fe3]">{money(l.amount)} ₺</td>
                         </tr>
                     ))}
                     {!inLines.length && (
@@ -12177,7 +12145,7 @@ export default function App() {
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b border-slate-200">
                   <tr>
-                      <SortTh label="Tarih" field="date" sort={incomeOutSort} onSort={setIncomeOutSort} />
+                      <SortTh label="Tarih" field="date" sort={incomeOutSort} onSort={setIncomeOutSort} firstDir="desc" />
                       <SortTh label="Açıklama" field="title" sort={incomeOutSort} onSort={setIncomeOutSort} />
                       <SortTh label="Tutar" field="amount" sort={incomeOutSort} onSort={setIncomeOutSort} align="right" firstDir="desc" />
                   </tr>
@@ -12187,7 +12155,7 @@ export default function App() {
                       <tr key={'out-' + i}>
                         <td className="py-2 px-3 whitespace-nowrap">{l.date}</td>
                         <td className="py-2 px-3">{l.title}</td>
-                        <td className="py-2 px-3 text-right font-bold text-rose-600">{money(l.amount)} ₺</td>
+                        <td className="py-2 px-3 text-right font-bold text-[#0f2744]">{money(l.amount)} ₺</td>
                       </tr>
                     ))}
                     {!outLines.length && (
@@ -12278,7 +12246,7 @@ export default function App() {
                     collectionSort,
                     {
                       title: (i: any) => String(i.invoice_no || ''),
-                      date: (i: any) => sanitizeDate(i.issue_date),
+                      date: (i: any) => bookDateSortKey(sanitizeDate(i.issue_date), i.created_at),
                       amount: (i: any) => cleanNumber(i.total_amount)
                     }
                   ).map((item) => {
@@ -12818,6 +12786,7 @@ export default function App() {
                     type CariLine = {
                       key: string;
                       date: string;
+                      at?: string;
                       kind: 'salary' | 'tx' | 'pay' | 'adv';
                       label: string;
                       title: string;
@@ -12858,6 +12827,7 @@ export default function App() {
                       lines.push({
                         key: 'tx-' + tx.id,
                         date: d,
+                        at: tx.created_at,
                         kind: 'tx',
                         label: isBonus ? 'PRİM' : isInst ? `TAKSİT (${tx.installment_count} Ay)` : 'MÜNFERİT AVANS',
                         title: tx.title || (isBonus ? 'Prim' : 'Avans'),
@@ -12879,6 +12849,7 @@ export default function App() {
                       lines.push({
                         key: 'adv-' + a.id,
                         date: sanitizeDate(a.issue_date || a.created_at),
+                        at: a.created_at,
                         kind: 'adv',
                         label: isBonus ? 'KASA PRİM' : 'KASA AVANS',
                         title: a.description || a.reason || 'Kasa hareketi',
@@ -12894,6 +12865,7 @@ export default function App() {
                       lines.push({
                         key: 'pay-' + inv.id,
                         date: d,
+                        at: inv.created_at,
                         kind: 'pay',
                         label: 'ÖDEME',
                         title: salaryPayVisibleTitle(inv.invoice_no || '') || 'Maaş / hakediş ödemesi',
@@ -12902,7 +12874,7 @@ export default function App() {
                         onDelete: () => handleDeleteSalaryPayroll(inv.id)
                       });
                     });
-                    lines.sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.key.localeCompare(b.key));
+                    lines.sort((a, b) => bookDateSortKey(b.date, b.at).localeCompare(bookDateSortKey(a.date, a.at)) || a.key.localeCompare(b.key));
                     const periodLines = lines.filter(line => isDateInRange(line.date));
                     if (!periodLines.length) {
                       return <p className="text-[11px] text-slate-400 italic py-1 text-center bg-white rounded-lg border border-dashed border-slate-200">Bu dönemde cari hareket yok. Üst çubuktan tarihi değiştirin.</p>;
@@ -13865,7 +13837,7 @@ export default function App() {
               <tbody>
                 {selectedCariLedger.length === 0 ? (
                   <tr><td colSpan={6} className="py-6 text-center text-slate-400">Bu müşteriye işlenmiş fatura veya ödeme yok.</td></tr>
-                ) : selectedCariLedger.map((line, idx) => (
+                ) : [...selectedCariLedger].reverse().map((line, idx) => (
                   <tr key={idx} className="border-b border-slate-50">
                     <td className="py-2 pr-2 whitespace-nowrap">{formatDateTR(line.date)}</td>
                     <td className="py-2 pr-2 font-semibold">{line.type}</td>
