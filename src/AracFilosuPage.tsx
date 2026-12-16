@@ -4,7 +4,7 @@ import { writeExcelAoa } from './excelOut';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { supabase } from './supabase';
-import { COMPANY_IDENTITY } from './companyIdentity';
+import { COMPANY_IDENTITY, pdfBrandHeaderHtml } from './companyIdentity';
 import {
   ARAC_COOLING,
   ARAC_VEHICLE_TYPES,
@@ -247,14 +247,9 @@ export default function AracFilosuPage({
     setPdfBusy(true);
     try {
       const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-      const html = `<div style="width:1400px;padding:24px;background:#fff;font-family:Arial,sans-serif;color:#0f172a">
-        <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:12px">
-          <div>
-            <div style="font-size:11px;letter-spacing:.12em;font-weight:800;color:#009fe3">TAZEYOL ERP</div>
-            <div style="font-size:22px;font-weight:900">Araç Filosu</div>
-            <div style="font-size:11px;color:#64748b">${dumpRows.length} araç · ${esc(COMPANY_IDENTITY.shortName)}</div>
-          </div>
-        </div>
+      const html = `<div style="width:1400px;padding:28px 32px 36px;box-sizing:border-box;background:#fff;font-family:Arial,Helvetica,sans-serif;color:#0f172a">
+        ${pdfBrandHeaderHtml('ARAÇ FİLOSU', `${dumpRows.length} araç · ${COMPANY_IDENTITY.shortName}`)}
+        <div style="height:14px"></div>
         <table style="width:100%;border-collapse:collapse;font-size:10px">
           <thead>
             <tr>
@@ -282,7 +277,8 @@ export default function AracFilosuPage({
       wrap.innerHTML = html;
       document.body.appendChild(wrap);
       const node = wrap.firstElementChild as HTMLElement;
-      const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff' });
+      await Promise.all(Array.from(wrap.querySelectorAll('img')).map(img => (img as HTMLImageElement).decode().catch(() => null)));
+      const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
       wrap.remove();
       const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape' });
       const pageW = 297;

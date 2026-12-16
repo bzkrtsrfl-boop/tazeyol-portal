@@ -17,6 +17,16 @@ export function isMainMigrosName(name: string) {
   return n.includes('MIGROS') || n.includes('MİGROS');
 }
 
+/** Banka bu faturaları kapattı. Açıkta yalnız bu tutardaki ödenmemiş fatura kalır. */
+export const MIGROS_UNPAID_INVOICE = 7500;
+
+export function isMigrosUnpaidInvoice(inv: any, amountOf: (v: any) => number) {
+  if (String(inv?.status || '') === 'paid') return false;
+  const cat = String(inv?.category || '');
+  if (cat === 'customer_collection' || cat === 'customer_advance') return false;
+  return Math.abs(amountOf(inv) - MIGROS_UNPAID_INVOICE) < 0.01;
+}
+
 export function isAppBankReceiptTitle(no: string) {
   const s = String(no || '');
   if (/^\s*THS\s*-.+\s-\s\d{12,}\s*$/i.test(s)) return true;

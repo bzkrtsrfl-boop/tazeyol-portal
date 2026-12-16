@@ -5,7 +5,7 @@ import { formatMoneyAmountTR } from './money';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { supabase } from './supabase';
-import { COMPANY_IDENTITY } from './companyIdentity';
+import { COMPANY_IDENTITY, pdfBrandHeaderHtml } from './companyIdentity';
 import { SortTh, sortByColumn, type ColumnSort } from './columnSort';
 import { bookDateSortKey } from './listOrder';
 import {
@@ -299,17 +299,9 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
             </tr>`).join('') : `<tr><td colspan="8" style="padding:8px;color:#94a3b8">Satır yok.</td></tr>`}
           </tbody>
         </table>`;
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
       const co = COMPANY_IDENTITY;
       const html = `<div style="width:1100px;padding:28px 32px 36px;box-sizing:border-box;background:#fff;font-family:Arial,Helvetica,sans-serif;color:#0f172a">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:12px">
-          <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:48px;object-fit:contain" />
-          <div style="text-align:center">
-            <div style="font-size:11px;font-weight:900;letter-spacing:2px;color:#009fe3">DIŞ ALIM MUTABAKATI</div>
-            <div style="font-size:18px;font-weight:800;margin-top:4px">${esc(allMonths ? 'Tüm aylar' : ym)} · ${esc(co.shortName)}</div>
-          </div>
-          <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:48px;object-fit:contain" />
-        </div>
+        ${pdfBrandHeaderHtml('DIŞ ALIM MUTABAKATI', `${allMonths ? 'Tüm aylar' : ym} · ${co.shortName}`)}
         ${block('1. Dış alımlar — birebir fatura Migros Dış Alım carisine · pay %10 (nakliyeye)', disRows, '%10')}
         ${block('2. Yansıtma / yapım — birebir fatura normal Migros carisine · pay %5 (nakliyeye)', yanRows, '%5')}
         <div style="margin-top:18px;padding:12px;background:#0f172a;color:#fff;border-radius:12px">

@@ -5,7 +5,7 @@ import {
   rentalVisitMoney
 } from './rentalMath';
 import { formatMoneyTR, formatNumTR, roundMoney } from './money';
-import { COMPANY_IDENTITY } from './companyIdentity';
+import { COMPANY_IDENTITY, pdfBrandHeaderHtml } from './companyIdentity';
 import { inferVehicleChargeKind } from './vehicleCharge';
 import { bookDateSortKey } from './listOrder';
 
@@ -586,7 +586,6 @@ export function specialPlatePdfMarkup(opts: {
 }) {
   const co = COMPANY_IDENTITY;
   const d = opts.draft;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const gelir: [string, string][] = [
     ['Filo Sefer', formatMoneyTR(d.filoKira)],
     ['Yemek kira', formatMoneyTR(d.yemekKira)],
@@ -628,14 +627,7 @@ export function specialPlatePdfMarkup(opts: {
     </div>`;
   return `
   <div style="width:794px;height:1123px;box-sizing:border-box;padding:22px 26px 18px;display:flex;flex-direction:column;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;padding-bottom:10px;border-bottom:3px solid #009fe3">
-      <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:42px;max-width:200px;object-fit:contain" />
-      <div style="text-align:right">
-        <div style="font-size:9px;font-weight:800;letter-spacing:1.6px;color:#009fe3">ÖZEL PLAKA RAPORU</div>
-        <div style="font-size:8px;color:#64748b;margin-top:2px">${escHtml(co.tagline)}</div>
-      </div>
-      <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:42px;max-width:180px;object-fit:contain" />
-    </div>
+    ${pdfBrandHeaderHtml('ÖZEL PLAKA RAPORU', opts.monthLabel)}
     <div style="margin-top:14px;background:#0f2744;color:#fff;border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:flex-end;border-bottom:4px solid #009fe3">
       <div>
         <div style="font-size:11px;font-weight:700;letter-spacing:1px;opacity:.85">${escHtml(opts.monthLabel)}</div>

@@ -73,7 +73,7 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import html2canvas from 'html2canvas';
-import { COMPANY_IDENTITY } from './companyIdentity';
+import { COMPANY_IDENTITY, pdfBrandHeaderHtml } from './companyIdentity';
 import {
   RENTAL_WORK_GROUPS,
   rentalAdminGraceUntilMonth,
@@ -114,7 +114,8 @@ import {
   isBankaNakitDisiGiris,
   isEArchiveNoiseTitle,
   isInvoiceLinkedReceiptTitle,
-  isMainMigrosName
+  isMainMigrosName,
+  isMigrosUnpaidInvoice
 } from './cashBook';
 import TripSettlementsPage from './TripSettlementsPage';
 import DisAlimPage from './DisAlimPage';
@@ -498,20 +499,10 @@ function rentalFisMarkup(row: any) {
       <td style="padding:8px 12px;color:#64748b;font-size:13px;border-bottom:1px solid #e2e8f0">${escHtml(k)}</td>
       <td style="padding:8px 12px;text-align:right;font-weight:700;font-size:13px;border-bottom:1px solid #e2e8f0">${escHtml(v)}</td>
     </tr>`).join('');
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const tazeyolSrc = `${origin}${co.tazeyolLogo}`;
-  const alkanSrc = `${origin}${co.alkanLogo}`;
   return `
   <div style="width:794px;padding:36px 40px 40px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:2px solid #009fe3;padding-bottom:14px">
-      <img src="${tazeyolSrc}" alt="Tazeyol" style="height:52px;max-width:240px;object-fit:contain" />
-      <img src="${alkanSrc}" alt="Alkan Nakliyat" style="height:52px;max-width:240px;object-fit:contain" />
-    </div>
+    ${pdfBrandHeaderHtml('ARAÇ MUTABAKAT RAPORU', `${row?.year_month || ''} · ${row?.plate || ''}`)}
     <div style="margin-top:8px;font-size:12px;color:#475569">${escHtml(co.tagline)}</div>
-    <div style="text-align:center;margin:22px 0 16px">
-      <div style="font-size:12px;font-weight:900;letter-spacing:2px;color:#009fe3">ARAÇ MUTABAKAT RAPORU</div>
-      <div style="font-size:20px;font-weight:800;margin-top:6px">${escHtml(row?.year_month || '')} · ${escHtml(row?.plate || '')}</div>
-    </div>
     <table style="width:100%;border-collapse:collapse">${zebra}</table>
     <div style="margin-top:16px;background:#0f2744;color:#ffffff;padding:16px 18px">
       <div style="font-size:12px;letter-spacing:2px;opacity:.75">ÖDENECEK MUTABAKAT</div>
@@ -592,7 +583,6 @@ function contractorMutabakatPdfMarkup(opts: {
   rows: { date?: string; type?: string; desc?: string; debit?: number; credit?: number; balance?: number }[];
 }) {
   const co = COMPANY_IDENTITY;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const cell = 'padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;vertical-align:top';
   const trDate = (d: any) => {
     const m = String(d || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -615,14 +605,7 @@ function contractorMutabakatPdfMarkup(opts: {
   const printed = new Date().toLocaleDateString('tr-TR');
   return `
   <div style="width:1122px;padding:28px 32px 24px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:3px solid #009fe3;padding-bottom:12px">
-      <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:42px;max-width:200px;object-fit:contain" />
-      <div style="text-align:right">
-        <div style="font-size:11px;font-weight:800;letter-spacing:1.4px;color:#009fe3">CARİ MUTABAKAT</div>
-        <div style="font-size:10px;color:#64748b;margin-top:2px">${escHtml(co.tagline)}</div>
-      </div>
-      <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:42px;max-width:180px;object-fit:contain" />
-    </div>
+    ${pdfBrandHeaderHtml('CARİ MUTABAKAT', opts.name || '')}
     <div style="margin-top:14px;display:flex;justify-content:space-between;gap:16px;align-items:flex-end">
       <div>
         <div style="font-size:20px;font-weight:900">${escHtml(opts.name || '—')}</div>
@@ -669,10 +652,8 @@ function profitabilityPdfMarkup(opts: {
   marginPct: number | null;
 }) {
   const co = COMPANY_IDENTITY;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const money = (n: number) => `${(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
   const moneyNum = (n: number) => (n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const originUrl = origin;
   const rowsHtml = opts.rows.map((item, i) => {
     const faded = item.included ? '#0f172a' : '#94a3b8';
     const net = item.netProfit >= 0 ? '#059669' : '#e11d48';
@@ -696,14 +677,7 @@ function profitabilityPdfMarkup(opts: {
   const marginTxt = opts.marginPct == null ? '—' : `%${opts.marginPct.toLocaleString('tr-TR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
   return `
   <div style="width:1400px;padding:28px 32px 36px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:12px">
-      <img src="${originUrl}${co.tazeyolLogo}" alt="Tazeyol" style="height:48px;object-fit:contain" />
-      <div style="text-align:center">
-        <div style="font-size:11px;font-weight:900;letter-spacing:2px;color:#009fe3">ÖZ MAL ARAÇ KARLILIK</div>
-        <div style="font-size:20px;font-weight:800;margin-top:4px">${escHtml(opts.monthLabel)}</div>
-      </div>
-      <img src="${originUrl}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:48px;object-fit:contain" />
-    </div>
+    ${pdfBrandHeaderHtml('ÖZ MAL ARAÇ KARLILIK', opts.monthLabel)}
     <div style="display:flex;gap:12px;margin:18px 0 16px">
       <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px">
         <div style="font-size:10px;font-weight:800;color:#64748b;letter-spacing:.6px">TOPLAM CİRO</div>
@@ -776,7 +750,6 @@ function incomeReportPdfMarkup(opts: {
   payable?: number;
 }) {
   const co = COMPANY_IDENTITY;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const money = (n: number) => `${(n || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
   const rowHtml = (lines: { date: string; title: string; amount: number }[], color: string) =>
     lines.map((l, i) => `<tr style="background:${i % 2 ? '#f8fafc' : '#ffffff'}">
@@ -786,14 +759,7 @@ function incomeReportPdfMarkup(opts: {
     </tr>`).join('');
   return `
   <div style="width:1100px;padding:28px 32px 36px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:24px;border-bottom:2px solid #009fe3;padding-bottom:12px">
-      <img src="${origin}${co.tazeyolLogo}" alt="Tazeyol" style="height:48px;object-fit:contain" />
-      <div style="text-align:center">
-        <div style="font-size:11px;font-weight:900;letter-spacing:2px;color:#009fe3">GENEL GELİR GİDER</div>
-        <div style="font-size:18px;font-weight:800;margin-top:4px">${escHtml(opts.rangeLabel)}</div>
-      </div>
-      <img src="${origin}${co.alkanLogo}" alt="Alkan Nakliyat" style="height:48px;object-fit:contain" />
-    </div>
+    ${pdfBrandHeaderHtml('GENEL GELİR GİDER', opts.rangeLabel)}
     <div style="display:flex;gap:12px;margin:18px 0 16px">
       <div style="flex:1;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:12px 14px">
         <div style="font-size:10px;font-weight:800;color:#065f46">KASAYA GİREN</div>
@@ -814,6 +780,79 @@ function incomeReportPdfMarkup(opts: {
     <table style="width:100%;border-collapse:collapse">${rowHtml(opts.outLines, '#e11d48')}</table>
     <div style="margin-top:22px;font-size:9px;color:#94a3b8;line-height:1.45">
       ${escHtml(co.legalName)} · Üst kutular kasa hareketidir (ana sayfa nakit şeridi). Bu aralıkta ödenecek ${escHtml(money(opts.payable || 0))} gider kırılımına yazılır, kasadan çıkan kutuya girmez. Bitmiş ay faturası Aylık görünümde.
+    </div>
+  </div>`;
+}
+
+function payrollPdfMarkup(opts: {
+  name: string;
+  role: string;
+  meta: string;
+  period: string;
+  rows: { date: string; type: string; title: string; earn: number; cut: number; balance: number; kind: string }[];
+  earned: number;
+  paid: number;
+  closing: number;
+}) {
+  const co = COMPANY_IDENTITY;
+  const cell = 'padding:5px 6px;border-bottom:1px solid #e2e8f0;font-size:10px;vertical-align:top';
+  const money = (n: number) => formatMoneyTR(n);
+  const body = (opts.rows || []).map((line, i) => {
+    const bg = line.kind === 'devir' || line.kind === 'end' ? '#f8fafc' : (i % 2 === 0 ? '#ffffff' : '#f8fafc');
+    const bal = Number(line.balance) || 0;
+    return `<tr style="background:${bg}">
+      <td style="${cell};white-space:nowrap;color:#475569">${line.kind === 'end' ? '' : escHtml(line.date)}</td>
+      <td style="${cell};font-weight:700;color:#0f172a">${escHtml(line.type || '')}</td>
+      <td style="${cell};color:#334155">${escHtml(line.title || '')}</td>
+      <td style="${cell};text-align:right;font-weight:700;color:#047857;white-space:nowrap">${line.earn ? escHtml(money(line.earn)) : '—'}</td>
+      <td style="${cell};text-align:right;font-weight:700;color:#be123c;white-space:nowrap">${line.cut ? escHtml(money(line.cut)) : '—'}</td>
+      <td style="${cell};text-align:right;font-weight:800;color:${bal >= 0 ? '#0f2744' : '#be123c'};white-space:nowrap">${escHtml(money(bal))}</td>
+    </tr>`;
+  }).join('');
+  return `
+  <div style="width:794px;padding:28px 28px 24px;box-sizing:border-box;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#ffffff">
+    ${pdfBrandHeaderHtml('PERSONEL HAKEDİŞ', opts.period)}
+    <div style="margin-top:14px;display:flex;justify-content:space-between;gap:16px;align-items:flex-end">
+      <div>
+        <div style="font-size:20px;font-weight:900">${escHtml(opts.name || '—')}</div>
+        <div style="font-size:12px;color:#475569;margin-top:4px">${escHtml(opts.role || 'Görev yok')}</div>
+        <div style="font-size:11px;color:#64748b;margin-top:4px">${escHtml(opts.meta || '')}</div>
+      </div>
+      <div style="background:#0f2744;color:#fff;border-radius:10px;padding:10px 16px;text-align:right;min-width:180px">
+        <div style="font-size:9px;letter-spacing:1px;font-weight:800;opacity:.75">DÖNEM SONU</div>
+        <div style="font-size:20px;font-weight:900;margin-top:2px">${escHtml(money(opts.closing))}</div>
+      </div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;margin-top:14px">
+      <thead>
+        <tr style="background:#f1f5f9">
+          <th style="text-align:left;padding:8px;font-size:10px;color:#64748b">TARİH</th>
+          <th style="text-align:left;padding:8px;font-size:10px;color:#64748b">İŞLEM</th>
+          <th style="text-align:left;padding:8px;font-size:10px;color:#64748b">AÇIKLAMA</th>
+          <th style="text-align:right;padding:8px;font-size:10px;color:#64748b">HAKEDİŞ</th>
+          <th style="text-align:right;padding:8px;font-size:10px;color:#64748b">KESİNTİ / ÖDEME</th>
+          <th style="text-align:right;padding:8px;font-size:10px;color:#64748b">BAKİYE</th>
+        </tr>
+      </thead>
+      <tbody>${body || `<tr><td colspan="6" style="padding:16px;font-size:12px;color:#94a3b8">Bu dönemde kayıt yok.</td></tr>`}</tbody>
+    </table>
+    <div style="margin-top:14px;display:flex;gap:12px">
+      <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px">
+        <div style="font-size:9px;font-weight:800;color:#64748b">TOPLAM HAKEDİŞ</div>
+        <div style="font-size:16px;font-weight:900;color:#047857">${escHtml(money(opts.earned))}</div>
+      </div>
+      <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px">
+        <div style="font-size:9px;font-weight:800;color:#64748b">KESİNTİ VE ÖDEME</div>
+        <div style="font-size:16px;font-weight:900;color:#be123c">${escHtml(money(opts.paid))}</div>
+      </div>
+      <div style="flex:1;background:#f3f9fc;border:1px solid #d7eef8;border-radius:10px;padding:10px 12px">
+        <div style="font-size:9px;font-weight:800;color:#5b7c99">SEÇİLEN ARALIĞIN SONU</div>
+        <div style="font-size:16px;font-weight:900;color:#0f2744">${escHtml(money(opts.closing))}</div>
+      </div>
+    </div>
+    <div style="margin-top:12px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;color:#64748b;display:flex;justify-content:space-between;gap:12px">
+      <div><span style="font-weight:800;color:#0f2744">${escHtml(co.legalName)}</span> · ${escHtml(co.phone)}</div>
+      <div>Artı bakiye personele kalan borçtur. Eksi bakiye fazla avanstır.</div>
     </div>
   </div>`;
 }
@@ -2084,6 +2123,7 @@ export default function App() {
   const [profitPdfBusy, setProfitPdfBusy] = useState(false);
   const [incomePdfBusy, setIncomePdfBusy] = useState(false);
   const [subMutabakatPdfBusy, setSubMutabakatPdfBusy] = useState(false);
+  const [payrollPdfBusy, setPayrollPdfBusy] = useState(false);
   const [monthlyInputRows, setMonthlyInputRows] = useState<any[]>([]);
 
   // 3. VERİTABANI STATE'LERİ
@@ -4682,7 +4722,19 @@ export default function App() {
       const collectionsLive = receiptsUnique.filter(i => i.category === 'customer_collection');
       const billedAll = sumAmt(sales);
       const receiptsAllTime = sumAmt(receiptsUnique);
-      const netLive = Math.round((billedAll - receiptsAllTime) * 100) / 100;
+      let netLive = Math.round((billedAll - receiptsAllTime) * 100) / 100;
+      if (isMainMigrosName(customer.name)) {
+        const seenOpen = new Set<string>();
+        let open = 0;
+        salesRaw.forEach((inv: any) => {
+          if (!isMigrosUnpaidInvoice(inv, cleanNumber)) return;
+          const k = keysOf(inv)[0] || `id:${inv.id}`;
+          if (seenOpen.has(k)) return;
+          seenOpen.add(k);
+          open += cleanNumber(inv.total_amount);
+        });
+        netLive = Math.round(open * 100) / 100;
+      }
 
       const moneyYm = String(filterStartDate || '').slice(0, 7);
       const inSelectedYm = (list: any[]) =>
@@ -4768,30 +4820,57 @@ export default function App() {
     const lines: { date: string; type: string; title: string; debit: number; credit: number; at?: string }[] = [];
 
     const migros = isMainMigrosName(selectedCariCustomer.name);
-    dbInvoices.filter(belongs).forEach(inv => {
-      const amt = cleanNumber(inv.total_amount);
-      const date = sanitizeDate(inv.issue_date || inv.created_at) || '';
-      const title = String(inv.invoice_no || '');
-      if (isCrcSalesInvoiceDoc(inv) || looksLikeSalesInvoiceNo(title) || inv.category === 'freight_sales') {
-        lines.push({ date, type: 'Satış faturası', title, debit: amt, credit: 0, at: inv.created_at });
-        return;
-      }
-      if (inv.category === 'customer_advance' || inv.category === 'customer_collection' || isCrcTahsilatDoc(inv)) {
-        if (isEArchiveNoiseTitle(title)) return;
-        if (migros && date && date <= MIGROS_BANK_LOCK_UNTIL) return;
-        if (migros && isSalesDocumentClone(inv)) return;
-        lines.push({ date, type: 'Tahsilat', title, debit: 0, credit: amt, at: inv.created_at });
-      }
-    });
     if (migros) {
-      MIGROS_BANK_TRANSFERS.forEach(t => {
-        lines.push({
-          date: t.date,
-          type: 'Tahsilat',
-          title: t.label,
-          debit: 0,
-          credit: t.amount
-        });
+      const firstKey = (inv: any) => {
+        const ks = extractSalesInvoiceKeys(inv.invoice_no);
+        if (ks.length) return ks[0];
+        const first = String(inv.invoice_no || '').split(/\s[-–—]\s/)[0].trim().toUpperCase().replace(/\s+/g, '');
+        return first || `id:${inv.id}`;
+      };
+      const raw = dbInvoices.filter(belongs).filter((inv: any) => {
+        const cat = String(inv.category || '');
+        if (cat === 'customer_collection' || cat === 'customer_advance' || isCrcTahsilatDoc(inv)) return false;
+        return cat === 'freight_sales' || inv.direction === 'outgoing' || looksLikeSalesInvoiceNo(String(inv.invoice_no || ''));
+      });
+      const byKey = new Map<string, any>();
+      const openByKey = new Map<string, any>();
+      raw.forEach((inv: any) => {
+        const k = firstKey(inv);
+        const prev = byKey.get(k);
+        if (!prev || cleanNumber(inv.total_amount) > cleanNumber(prev.total_amount)) byKey.set(k, inv);
+        if (isMigrosUnpaidInvoice(inv, cleanNumber) && !openByKey.has(k)) openByKey.set(k, inv);
+      });
+      byKey.forEach((inv, k) => {
+        const open = openByKey.get(k);
+        const row = open && String(open.id) === String(inv.id) ? open : inv;
+        const amt = cleanNumber(row.total_amount);
+        const date = sanitizeDate(row.issue_date || row.created_at) || '';
+        const title = String(row.invoice_no || '');
+        lines.push({ date, type: 'Satış faturası', title, debit: amt, credit: 0, at: row.created_at });
+        const leaveOpen = !!open && (String(open.id) === String(row.id) || Math.abs(amt - cleanNumber(open.total_amount)) < 0.01);
+        if (!leaveOpen) {
+          lines.push({ date, type: 'Tahsilat', title: 'Tahsil edildi', debit: 0, credit: amt, at: row.created_at });
+        }
+        if (open && String(open.id) !== String(row.id)) {
+          const openAmt = cleanNumber(open.total_amount);
+          const openDate = sanitizeDate(open.issue_date || open.created_at) || '';
+          lines.push({ date: openDate, type: 'Satış faturası', title: String(open.invoice_no || ''), debit: openAmt, credit: 0, at: open.created_at });
+        }
+      });
+    } else {
+      dbInvoices.filter(belongs).forEach(inv => {
+        const amt = cleanNumber(inv.total_amount);
+        const date = sanitizeDate(inv.issue_date || inv.created_at) || '';
+        const title = String(inv.invoice_no || '');
+        if (isCrcSalesInvoiceDoc(inv) || looksLikeSalesInvoiceNo(title) || inv.category === 'freight_sales') {
+          lines.push({ date, type: 'Satış faturası', title, debit: amt, credit: 0, at: inv.created_at });
+          return;
+        }
+        if (inv.category === 'customer_advance' || inv.category === 'customer_collection' || isCrcTahsilatDoc(inv)) {
+          if (isEArchiveNoiseTitle(title)) return;
+          if (isSalesDocumentClone(inv)) return;
+          lines.push({ date, type: 'Tahsilat', title, debit: 0, credit: amt, at: inv.created_at });
+        }
       });
     }
 
@@ -9909,7 +9988,7 @@ export default function App() {
               <div>
                 <h3 className="font-bold text-lg text-slate-900">Müşteri Kartları</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Fatura alacak, tahsilat düşer. Cari kalan = fatura − tahsilat. Gelen her para tahsilattır. Ana ekran bekleyen = bu toplam + hal.
+                  Cari kalan, tahsil edilmemiş faturadır. Migros’ta bankanın kapattığı faturalar düşer; açıkta duran fatura kalır. Ana ekran bekleyen = bu toplam + hal.
                 </p>
               </div>
               {isAdmin && (
@@ -10201,7 +10280,7 @@ export default function App() {
                     {totalUncollectedAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                   </span>
                   <span className="text-[11px] text-slate-500 block mt-0.5">
-                    Tahsil edilmemiş faturalar. Cari kalan = fatura − tahsilat (üstteki net kutu).
+                    Tahsil edilmemiş faturalar. Müşteri kartındaki cari kalan da bu açık faturadır.
                   </span>
                 </div>
               </div>
@@ -13858,7 +13937,11 @@ export default function App() {
                   <span className="text-lg font-black text-slate-900">
                     {selectedCariLedger[selectedCariLedger.length - 1].balance.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                   </span>
-                  <span className="text-[11px] text-slate-400 block">Artı: müşteriden alacak · Eksi: fazla ödeme/avans</span>
+                  <span className="text-[11px] text-slate-400 block">
+                    {isMainMigrosName(selectedCariCustomer.name)
+                      ? 'Açıkta ödenmemiş fatura. Diğer Migros faturaları tahsil edildi.'
+                      : 'Artı: müşteriden alacak · Eksi: fazla ödeme/avans'}
+                  </span>
                 </div>
               </div>
             )}
@@ -13901,10 +13984,52 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="px-3 py-2 rounded-lg border border-slate-200 text-slate-700 text-xs font-bold"
+                    disabled={payrollPdfBusy}
+                    onClick={() => {
+                      const emp = selectedPayrollEmp;
+                      const ledger = selectedPayrollLedger;
+                      if (!emp) return;
+                      const earned = ledger.reduce((s, l) => s + (l.kind === 'hak' ? l.earn : 0), 0);
+                      const paid = ledger.reduce((s, l) => s + (l.kind === 'devir' ? 0 : l.cut), 0);
+                      const closing = ledger.length ? ledger[ledger.length - 1].balance : 0;
+                      const start = resolveEmployeeStart(emp);
+                      const meta = emp.hire_date
+                        ? `İşe giriş: ${formatDateTR(emp.hire_date)}`
+                        : `${start.label}: ${formatDateTR(start.date)}`;
+                      const iban = emp.iban ? ` · IBAN: ${emp.iban}` : '';
+                      setPayrollPdfBusy(true);
+                      void (async () => {
+                        try {
+                          const blob = await htmlNodeToPdfBlob(payrollPdfMarkup({
+                            name: emp.full_name || '',
+                            role: emp.role_title || '',
+                            meta: meta + iban,
+                            period: `${yearMonthTrLabel(payrollFrom)} — ${yearMonthTrLabel(payrollTo)}`,
+                            rows: [...ledger].reverse().map(line => ({
+                              date: line.kind === 'end' ? '' : formatDateTR(line.date),
+                              type: line.type,
+                              title: line.title,
+                              earn: line.earn,
+                              cut: line.cut,
+                              balance: line.balance,
+                              kind: line.kind
+                            })),
+                            earned,
+                            paid,
+                            closing
+                          }), 'portrait');
+                          const safe = String(emp.full_name || 'personel').replace(/[\\/:*?"<>|]+/g, '').trim() || 'personel';
+                          downloadBlob(blob, `${safe}_hakedis_${payrollFrom}_${payrollTo}.pdf`);
+                        } catch (err: any) {
+                          alert('PDF hazırlanamadı: ' + (err?.message || 'tekrar deneyin'));
+                        } finally {
+                          setPayrollPdfBusy(false);
+                        }
+                      })();
+                    }}
+                    className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold disabled:opacity-50"
                   >
-                    PDF / Yazdır
+                    {payrollPdfBusy ? 'PDF hazırlanıyor…' : 'PDF'}
                   </button>
                   <button type="button" onClick={() => setSelectedPayrollEmp(null)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
                 </div>
