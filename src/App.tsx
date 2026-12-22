@@ -3065,8 +3065,9 @@ export default function App() {
   };
 
   /**
-   * Güncel avans: bugün hâlâ kapanmamış tutar. Bakiye sıfıra veya artıya dönünce eski avans düşer.
-   * Taksitte kesilip kapanmış aylar düşer; henüz gelmemiş taksitler eklenir.
+   * Açık prim: ödenmemiş prim, avans düşülmeden.
+   * Güncel avans: cari kapanana kadar duran avans. Bakiye artıda kalsa da avans sütunda durur.
+   * Cari kapanınca prim ve avans düşer. Taksitte kesilmiş aylar düşer; henüz gelmemiş taksitler kalır.
    * Dönem avansı: seçilen aylarda işlenen avans. Sonraki aylar bu rakamı silmez.
    */
   const employeeAdvanceView = (emp: any, viewMonths: string[] | null) => {
@@ -3077,7 +3078,7 @@ export default function App() {
     const months = yearMonthsBetween(booksFrom, end).filter(ym => ym >= personnelBooksStartYm);
     const view = new Set(viewMonths || []);
     const empIdStr = String(emp?.id || '');
-    type Ev = { date: string; sort: string; kind: 'earn' | 'advance' | 'pay'; ym: string; amount: number };
+    type Ev = { date: string; sort: string; kind: 'earn' | 'advance' | 'pay'; ym: string; amount: number; key?: string; earnKind?: 'salary' | 'prim'; kalem?: { key: string; amount: number }[] | null };
     const events: Ev[] = [];
     let periodBooked = 0;
     const notePeriod = (ym: string, amount: number) => {
@@ -3087,7 +3088,7 @@ export default function App() {
       if (ym <= closedYm && employeeSalaryAccruesInMonth(emp, ym)) {
         const amt = employeePayForMonth(emp, ym).base;
         if (amt > 0.009) {
-          events.push({ date: `${addYearMonth(ym, 1)}-01`, sort: 'Sabit maaş', kind: 'earn', ym, amount: amt });
+          events.push({ date: `${addYearMonth(ym, 1)}-01`, sort: 'Sabit maaş', kind: 'earn', earnKind: 'salary', key: `sal-${ym}`, ym, amount: amt });
         }
       }
       (dbEmployeeTransactions || []).forEach((tx: any) => {
@@ -3100,6 +3101,8 @@ export default function App() {
             date: d,
             sort: tx.type === 'bonus' ? 'Sefer / prim' : 'Münferit avans',
             kind: tx.type === 'bonus' ? 'earn' : 'advance',
+            earnKind: tx.type === 'bonus' ? 'prim' : undefined,
+            key: tx.type === 'bonus' ? `tx-${tx.id}` : undefined,
             ym,
             amount: tot
           });
@@ -3124,7 +3127,7 @@ export default function App() {
         const tot = cleanNumber(a.total_amount);
         if (a.payment_type === 'employee_bonus') {
           if (!d || d.slice(0, 7) !== ym || tot <= 0.009) return;
-          events.push({ date: d, sort: 'Kasa prim', kind: 'earn', ym, amount: tot });
+          events.push({ date: d, sort: 'Kasa prim', kind: 'earn', earnKind: 'prim', key: `adv-${a.id}`, ym, amount: tot });
           return;
         }
         const inst = Math.max(1, Number(a.total_installments) || 1);
@@ -3155,37 +3158,65 @@ export default function App() {
         if (!d || d < `${personnelBooksStartYm}-01` || d < `${booksFrom}-01`) return;
         if (bordroMonthOfPayment(d, booksFrom) !== ym) return;
         const amt = cleanNumber(inv.total_amount);
-        if (amt > 0.009) events.push({ date: d, sort: 'Ödeme', kind: 'pay', ym, amount: amt });
+        if (amt > 0.009) events.push({ date: d, sort: 'Ödeme', kind: 'pay', ym, amount: amt, kalem: salaryPayKalem(inv) });
       });
     });
-    events.sort((a, b) => a.date.localeCompare(b.date) || a.sort.localeCompare(b.sort, 'tr'));
-    const chunks: { ym: string; left: number }[] = [];
+    const kindOrder = { earn: 0, advance: 1, pay: 2 };
+    events.sort((a, b) => a.date.localeCompare(b.date) || kindOrder[a.kind] - kindOrder[b.kind] || a.sort.localeCompare(b.sort, 'tr'));
+    const openLines: { key: string; date: string; kind: 'salary' | 'prim'; left: number }[] = [];
+    let openAdv = 0;
     let balance = 0;
-    const wipeIfSquare = () => {
-      if (balance >= -0.009) chunks.forEach(c => { c.left = 0; });
+    const squareIfClosed = () => {
+      if (Math.abs(balance) > 0.009) return;
+      balance = 0;
+      openAdv = 0;
+      openLines.forEach(line => { line.left = 0; });
+    };
+    const eatFifo = (pool: number) => {
+      let left = Math.round(pool * 100) / 100;
+      for (const line of openLines) {
+        if (left <= 0.009) break;
+        const take = Math.min(line.left, left);
+        line.left = Math.round((line.left - take) * 100) / 100;
+        left = Math.round((left - take) * 100) / 100;
+      }
     };
     events.forEach(ev => {
       const amt = Math.round(ev.amount * 100) / 100;
       if (ev.kind === 'earn') {
         balance = Math.round((balance + amt) * 100) / 100;
-        let left = amt;
-        for (const c of chunks) {
-          if (left <= 0.009) break;
-          const take = Math.min(c.left, left);
-          c.left = Math.round((c.left - take) * 100) / 100;
-          left = Math.round((left - take) * 100) / 100;
-        }
-        wipeIfSquare();
+        openLines.push({
+          key: ev.key || `${ev.earnKind || 'prim'}-${ev.date}-${openLines.length}`,
+          date: ev.date,
+          kind: ev.earnKind === 'salary' ? 'salary' : 'prim',
+          left: amt
+        });
         return;
       }
       if (ev.kind === 'advance') {
         balance = Math.round((balance - amt) * 100) / 100;
-        chunks.push({ ym: ev.ym, left: amt });
-        wipeIfSquare();
+        openAdv = Math.round((openAdv + amt) * 100) / 100;
+        squareIfClosed();
         return;
       }
       balance = Math.round((balance - amt) * 100) / 100;
-      wipeIfSquare();
+      let allocated = 0;
+      (ev.kalem || []).forEach(it => {
+        const line = openLines.find(l => l.key === it.key && l.left > 0.009);
+        if (!line) return;
+        const take = Math.min(line.left, Math.round(it.amount * 100) / 100);
+        line.left = Math.round((line.left - take) * 100) / 100;
+        allocated = Math.round((allocated + take) * 100) / 100;
+      });
+      let rest = Math.max(0, Math.round((amt - allocated) * 100) / 100);
+      const exact = (kind: 'salary' | 'prim') => openLines.find(line => line.kind === kind && Math.abs(line.left - rest) < 0.01);
+      const hit = rest > 0.009 ? (exact('salary') || exact('prim')) : undefined;
+      if (hit) {
+        hit.left = 0;
+        rest = 0;
+      }
+      eatFifo(rest);
+      squareIfClosed();
     });
     let future = 0;
     const addUncutTail = (startYm: string, inst: number, monthly: number) => {
@@ -3216,9 +3247,12 @@ export default function App() {
       const monthly = Math.round(Math.min(remaining, tot / inst) * 100) / 100;
       addUncutTail((d || '').slice(0, 7), inst, monthly);
     });
-    const openNow = Math.round((chunks.filter(c => c.left > 0.009).reduce((s, c) => s + c.left, 0) + future) * 100) / 100;
+    const openNow = Math.round((openAdv + future) * 100) / 100;
     const period = viewMonths ? Math.round(periodBooked * 100) / 100 : 0;
-    return { openNow, period };
+    const openPrimLines = openLines
+      .filter(line => line.kind === 'prim' && line.left > 0.009)
+      .map(line => ({ date: line.date, amount: line.left }));
+    return { openNow, period, future: Math.round(future * 100) / 100, openPrimLines, closed: Math.abs(balance) <= 0.009 };
   };
 
   const employeeUnpaidFromBooks = (emp: any) => employeeBooksBreakdown(emp).unpaid;
@@ -6219,16 +6253,19 @@ export default function App() {
   const processedEmployees = useMemo(() => {
     return (dbEmployees || [])
       .map(emp => {
-        const openPrim = employeeOpenAlacak(emp)
-          .filter(l => l.label === 'Prim' && personnelViewMonths.includes(String(l.date || '').slice(0, 7)))
-          .reduce((s, l) => s + l.amount, 0);
         const books = employeeBooksBreakdown(emp);
         const adv = employeeAdvanceView(emp, filterStartDate && filterEndDate ? personnelViewMonths : null);
+        const settled = Math.abs(books.balance) <= 0.009;
+        const openPrim = settled
+          ? 0
+          : adv.openPrimLines
+            .filter(l => personnelViewMonths.includes(String(l.date || '').slice(0, 7)))
+            .reduce((s, l) => s + l.amount, 0);
         return {
           ...emp,
           baseSalaryNum: cleanNumber(emp.base_salary),
           bonusNum: Math.round(openPrim * 100) / 100,
-          openAdvance: adv.openNow,
+          openAdvance: settled ? adv.future : adv.openNow,
           periodAdvance: adv.period,
           netPayable: books.unpaid,
           cariBalance: books.balance,
@@ -11035,7 +11072,7 @@ export default function App() {
               Personel & Maaş Yönetimi ({empSummary.count} Personel)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Sayfa tüm dönemle açılır: {personnelPeriodLabel}. Güncel avans bugün hâlâ kapanmamış tutardır; bakiye sıfıra veya artıya dönünce eski avans düşer. Taksitte kesilmiş aylar düşer, henüz gelmemiş taksitler kalır. Bir ay seçilince Dönem avansı o ayda alınan avansı ayrıca gösterir.
+              Sayfa tüm dönemle açılır: {personnelPeriodLabel}. Açık prim ödenmemiş prim tutarıdır. Güncel avans, cari kapanana kadar duran avanstır. Cari kalan tutardır. Taksitte kesilmiş aylar düşer, henüz gelmemiş taksitler kalır. Bir ay seçilince Dönem avansı o ayda alınan avansı ayrıca gösterir.
             </p>
           </div>
           {isAdmin && (
@@ -11184,7 +11221,7 @@ export default function App() {
                 </th>
                 <th className="py-3 px-3 text-right">SGK işveren</th>
                 <th className="py-3 px-3 text-right">Açık prim</th>
-                <th className="py-3 px-3 text-right" title="Bugün hâlâ kapanmamış avans. Bakiye sıfıra veya artıya dönünce eski avans düşer. Taksitte henüz kesilmemiş aylar burada kalır.">Güncel avans</th>
+                <th className="py-3 px-3 text-right" title="Cari kapanana kadar duran avans. Taksitte henüz kesilmemiş aylar burada kalır.">Güncel avans</th>
                 {filterStartDate && filterEndDate && (
                   <th className="py-3 px-3 text-right" title="Seçilen ayda işlenen avans. Sonraki aylarda kapanmış olsa da bu sütunda durur.">Dönem avansı</th>
                 )}
@@ -12581,16 +12618,16 @@ export default function App() {
                     </tr>
                   )}
                   {visibleGeneralExpenses.map((item: any) => (
-                    <tr key={item.id} className="hover:bg-slate-50 transition">
-                      <td className="py-3 px-4 font-medium text-slate-800">{item.invoice_no}</td>
+                    <tr key={item.id} className={`hover:bg-slate-50 transition ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400' : ''}`}>
+                      <td className={`py-3 px-4 font-medium ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400 line-through' : 'text-slate-800'}`}>{item.invoice_no}</td>
                       <td className="py-3 px-4 text-slate-500">{expenseCategoryLabel(String(item.category || ''))}</td>
-                      <td className="py-3 px-4 text-slate-600">{formatDateTR(item.category === 'traffic_fines' ? (item.due_date || item.issue_date) : item.issue_date)}</td>
+                      <td className={`py-3 px-4 ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'line-through' : 'text-slate-600'}`}>{formatDateTR(item.category === 'traffic_fines' ? (item.due_date || item.issue_date) : item.issue_date)}</td>
                       <td className="py-3 px-4">
                         <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${item.status === 'paid' ? (isExpensePaidByCard(item) ? 'bg-purple-100 text-purple-800' : 'bg-emerald-100 text-emerald-800') : 'bg-rose-100 text-rose-800'}`}>
                           {item.status === 'paid' ? (isExpensePaidByCard(item) ? 'Kartla ödendi' : 'Kasa / banka') : 'Ödenecek'}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right font-bold text-slate-900 text-sm">
+                      <td className={`py-3 px-4 text-right font-bold text-sm ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
                         {cleanNumber(item.total_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                       </td>
                       {isAdmin && (
@@ -13544,8 +13581,20 @@ export default function App() {
           months: Math.floor(parseLocaleNumber(row.months) || 0)
         })));
         const ym = new Date().toISOString().split('T')[0].slice(0, 7);
-        const openNow = preview.filter(r => r.dueDate.slice(0, 7) <= ym);
-        const later = preview.filter(r => r.dueDate.slice(0, 7) > ym);
+        const paidDueDates = new Set(
+          (dbPaymentPlanDues || [])
+            .filter((d: any) => editingPlanId && String(d.plan_id) === String(editingPlanId))
+            .filter((d: any) => {
+              if (d.status === 'paid') return true;
+              const inv = (dbInvoices || []).find((i: any) => String(i.id) === String(d.invoice_id || ''));
+              return !!inv && String(inv.status) === 'paid';
+            })
+            .map((d: any) => sanitizeDate(d.due_date))
+            .filter(Boolean)
+        );
+        const unpaidPreview = preview.filter(r => !paidDueDates.has(r.dueDate));
+        const openNow = unpaidPreview.filter(r => r.dueDate.slice(0, 7) <= ym);
+        const later = unpaidPreview.filter(r => r.dueDate.slice(0, 7) > ym);
         const sumRows = (rows: { amount: number }[]) => rows.reduce((s, r) => s + r.amount, 0);
         const setBand = (idx: number, patch: { fromDate?: string; amount?: string; months?: string }) => {
           const bands = planForm.bands.map((row, i) => i === idx ? { ...row, ...patch } : row);
@@ -13642,12 +13691,18 @@ export default function App() {
                   <p className="font-bold text-slate-700">Bu ay listeye düşecek: {sumRows(openNow).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ · {openNow.length} ay</p>
                   <p className="font-bold text-amber-800">Gelecek borç: {sumRows(later).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ · {later.length} ay</p>
                   <div className="max-h-36 overflow-y-auto mt-2 space-y-0.5">
-                    {preview.map(row => (
-                      <div key={row.dueDate} className="flex justify-between text-[11px] text-slate-600">
-                        <span>{formatDateTR(row.dueDate)}</span>
-                        <span className="tabular-nums">{row.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
-                      </div>
-                    ))}
+                    {preview.map(row => {
+                      const paid = paidDueDates.has(row.dueDate);
+                      return (
+                        <div key={row.dueDate} className={`flex justify-between gap-2 text-[11px] ${paid ? 'text-slate-400' : 'text-slate-600'}`}>
+                          <span className={paid ? 'line-through' : ''}>{formatDateTR(row.dueDate)}</span>
+                          <span className="flex items-center gap-2">
+                            {paid && <span className="font-bold text-emerald-700">Ödendi</span>}
+                            <span className={`tabular-nums ${paid ? 'line-through' : ''}`}>{row.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -15812,7 +15867,7 @@ export default function App() {
                       taxNo,
                       iban: ibanVal,
                       balance,
-                      rows: ledger
+                      rows: [...ledger].reverse()
                     }), 'landscape');
                     const safe = String(subName || 'cari').replace(/[\\/:*?"<>|]+/g, '').trim() || 'cari';
                     downloadBlob(blob, `${safe}_cari_mutabakat.pdf`);
