@@ -113,6 +113,11 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
       date: (r: any) => bookDateSortKey(disAlimLineDate(r), r.created_at),
       unit: (r: any) => String(r.unit_name || ''),
       net: (r: any) => cleanNumber(r.net_amount),
+      gross: (r: any) => {
+        const gross = cleanNumber(r.gross_amount);
+        if (gross > 0.009) return gross;
+        return Math.round((cleanNumber(r.net_amount) + cleanNumber(r.vat_amount)) * 100) / 100;
+      },
       fee: (r: any) => disAlimFee(r.kind, r.net_amount),
       status: (r: any) => disAlimStatusLabel(r.status)
     });
@@ -142,15 +147,23 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
     setYm(prevYm);
   };
 
+  const lineGross = (r: any) => {
+    const gross = cleanNumber(r.gross_amount);
+    if (gross > 0.009) return gross;
+    return Math.round((cleanNumber(r.net_amount) + cleanNumber(r.vat_amount)) * 100) / 100;
+  };
   const disRows = listed.filter((r: any) => r.kind === 'dis_alim');
   const yanRows = listed.filter((r: any) => r.kind === 'yansitma');
   const disNet = disRows.reduce((s: number, r: any) => s + cleanNumber(r.net_amount), 0);
   const yanNet = yanRows.reduce((s: number, r: any) => s + cleanNumber(r.net_amount), 0);
+  const disInvoice = Math.round(disRows.reduce((s: number, r: any) => s + lineGross(r), 0) * 100) / 100;
+  const yanInvoice = Math.round(yanRows.reduce((s: number, r: any) => s + lineGross(r), 0) * 100) / 100;
   const disFee = Math.round(disNet * 0.1 * 100) / 100;
   const yanFee = Math.round(yanNet * 0.05 * 100) / 100;
   const nakliye = Math.round((disFee + yanFee) * 100) / 100;
-
   const selected = listed.find((r: any) => r.id === selectedId) || null;
+  const formOpen = !!(selectedId || form.request_date || form.unit_name || form.net_amount !== '');
+  const activeKind = selected ? (selected.kind === 'yansitma' ? 'yansitma' : 'dis_alim') : (formOpen ? form.kind : '');
 
   useEffect(() => {
     if (!selected) return;
@@ -390,8 +403,8 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
         <div className="flex-1" />
         {canEdit && (
           <>
-            <button type="button" onClick={() => openNew('dis_alim')} className="px-3 py-1.5 rounded-lg bg-[#009fe3] text-white text-xs font-bold">Dış alım satırı</button>
-            <button type="button" onClick={() => openNew('yansitma')} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">Yansıtma satırı</button>
+            <button type="button" onClick={() => openNew('dis_alim')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${activeKind === 'dis_alim' ? 'bg-[#009fe3] text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>Dış alım satırı</button>
+            <button type="button" onClick={() => openNew('yansitma')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${activeKind === 'yansitma' ? 'bg-amber-600 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>Yansıtma satırı</button>
           </>
         )}
       </div>
@@ -400,6 +413,7 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
         <div className="bg-white rounded-xl border border-slate-200 px-4 py-3">
           <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Dış alım KDV’siz</div>
           <div className="text-lg font-black tabular-nums">{money(disNet)} ₺</div>
+          <div className="text-[11px] font-bold text-slate-700 mt-1">Fatura tutarı {money(disInvoice)} ₺</div>
           <div className="text-[10px] text-slate-400">Migros Dış Alım cari · birebir</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 px-4 py-3">
@@ -410,12 +424,13 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
         <div className="bg-white rounded-xl border border-slate-200 px-4 py-3">
           <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Yansıtma KDV’siz / %5</div>
           <div className="text-lg font-black tabular-nums">{money(yanNet)} ₺</div>
+          <div className="text-[11px] font-bold text-slate-700 mt-1">Fatura tutarı {money(yanInvoice)} ₺</div>
           <div className="text-[10px] text-slate-400">Pay {money(yanFee)} ₺ · birebir normal Migros</div>
         </div>
-        <div className="bg-white rounded-xl border border-slate-900 px-4 py-3 bg-slate-900 text-white">
+        <div className="rounded-xl border border-slate-900 bg-slate-900 px-4 py-3 text-white">
           <div className="text-[10px] font-bold uppercase tracking-wide text-slate-300">Nakliye teklifi</div>
-          <div className="text-lg font-black tabular-nums">{money(nakliye)} ₺</div>
-          <div className="text-[10px] text-slate-400">%10 + %5 · onay sonrası kesilir</div>
+          <div className="text-lg font-black tabular-nums text-white">{money(nakliye)} ₺</div>
+          <div className="text-[10px] text-slate-300">%10 + %5 · onay sonrası kesilir</div>
         </div>
       </div>
 
@@ -445,13 +460,14 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
                   <SortTh className="py-2 px-3" label="Tarih" field="date" sort={listSort} onSort={setListSort} firstDir="desc" />
                   <SortTh className="py-2 px-3" label="Birim / belge" field="unit" sort={listSort} onSort={setListSort} />
                   <SortTh className="py-2 px-3" label="KDV’siz" field="net" sort={listSort} onSort={setListSort} align="right" firstDir="desc" />
+                  <SortTh className="py-2 px-3" label="Fatura" field="gross" sort={listSort} onSort={setListSort} align="right" firstDir="desc" />
                   <SortTh className="py-2 px-3" label="Pay" field="fee" sort={listSort} onSort={setListSort} align="right" firstDir="desc" />
                   <SortTh className="py-2 px-3" label="Durum" field="status" sort={listSort} onSort={setListSort} />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {!listed.length && (
-                  <tr><td colSpan={6} className="py-10 text-center text-slate-400">Satır yok. Dış alım veya yansıtma ekleyin. SQL: setup_dis_alim.sql</td></tr>
+                  <tr><td colSpan={7} className="py-10 text-center text-slate-400">Satır yok. Dış alım veya yansıtma ekleyin. SQL: setup_dis_alim.sql</td></tr>
                 )}
                 {listed.map((r: any) => {
                   const on = selectedId === r.id;
@@ -464,6 +480,7 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
                         <span className="block text-[10px] font-medium text-slate-400">{r.migros_invoice_no || r.supplier_invoice_no || r.waybill_no || '—'}</span>
                       </td>
                       <td className="py-2 px-3 text-right tabular-nums">{money(cleanNumber(r.net_amount))} ₺</td>
+                      <td className="py-2 px-3 text-right font-bold tabular-nums">{money(lineGross(r))} ₺</td>
                       <td className="py-2 px-3 text-right font-bold tabular-nums">{money(disAlimFee(r.kind, r.net_amount))} ₺</td>
                       <td className="py-2 px-3">{disAlimStatusLabel(r.status)}</td>
                     </tr>
@@ -474,7 +491,7 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-4 min-h-[420px]">
+        <div className={`bg-white rounded-2xl border p-4 min-h-[420px] ${activeKind === 'yansitma' ? 'border-amber-400' : activeKind === 'dis_alim' ? 'border-[#009fe3]' : 'border-slate-200'}`}>
           {!canEdit && !selected && (
             <div className="h-full flex items-center justify-center text-sm text-slate-400 px-6 text-center">Soldan satıra tıklayın.</div>
           )}
@@ -544,7 +561,7 @@ export default function DisAlimPage({ rows, canEdit, canCloseMonth, closedMonths
                   <input value={form.vat_amount} disabled={!canEdit} onChange={e => setForm({ ...form, vat_amount: e.target.value })} className={`${entryCls} text-right tabular-nums`} inputMode="decimal" />
                 </label>
                 <div className="rounded-lg bg-slate-50 border px-3 py-2">
-                  <div className="text-[10px] text-slate-400 font-bold">Toplam</div>
+                  <div className="text-[10px] text-slate-400 font-bold">Fatura tutarı</div>
                   <div className="font-black">{money(grossN)} ₺</div>
                 </div>
                 <div className="rounded-lg bg-amber-50 border border-amber-100 px-3 py-2">

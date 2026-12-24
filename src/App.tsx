@@ -4643,7 +4643,17 @@ export default function App() {
   // 9. MÜŞTERİ SATIŞLARI (MİGROS & GERÇEK CARİ EŞLEŞMESİ)
   const salesDetailedList = useMemo(() => {
     return dbInvoices
-      .filter(i => (i.category === 'freight_sales' || i.direction === 'outgoing') && !isCrcTahsilatDoc(i))
+      .filter(i => {
+        if (isCrcTahsilatDoc(i)) return false;
+        const cat = String(i.category || '');
+        if (cat === 'subcontractor_invoice') return false;
+        if (isCrcSalesInvoiceDoc(i)) return true;
+        const saleLike = cat === 'freight_sales' || i.direction === 'outgoing' || looksLikeSalesInvoiceNo(i.invoice_no);
+        if (!saleLike) return false;
+        if (cat === 'customer_collection' || cat === 'customer_advance') return looksLikeSalesInvoiceNo(i.invoice_no);
+        if (cat === 'freight_sales' || i.direction === 'outgoing') return true;
+        return (dbCustomers || []).some((c: Customer) => invoiceBelongsToCustomer(i, c, dbCustomers, dbInvoices));
+      })
       .map(inv => {
         let cust = '';
         let fNo = inv.invoice_no || '';
@@ -4789,6 +4799,7 @@ export default function App() {
         billedPeriod,
         billedAll,
         receiptsAllTime,
+        receiptRows: receiptsUnique,
         openSales,
         collections,
         advances,
@@ -4814,12 +4825,8 @@ export default function App() {
     () => customerBalances.reduce((s, r) => s + r.advancesPeriod + r.collectionsPeriod, 0),
     [customerBalances]
   );
-  const customerReceiptsAllTime = useMemo(
-    () => customerBalances.reduce((s, r) => s + r.receiptsAllTime, 0),
-    [customerBalances]
-  );
-  const customerBilledAllTime = useMemo(
-    () => customerBalances.reduce((s, r) => s + r.billedAll, 0),
+  const customerBilledPeriod = useMemo(
+    () => customerBalances.reduce((s, r) => s + r.billedPeriod, 0),
     [customerBalances]
   );
   const halCariKalanAll = useMemo(
@@ -4921,8 +4928,114 @@ export default function App() {
   const [salesStatusFilter, setSalesStatusFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
   const [salesSortConfig, setSalesSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({ key: 'issue_date', direction: 'desc' });
 
+  const salesWithOpen = useMemo(() => {
+    const keysOf = (inv: any) => {
+      const ks = extractSalesInvoiceKeys(`${inv.cleanInvoiceNo || ''} ${inv.invoice_no || ''}`);
+      if (ks.length) return ks;
+      const first = String(inv.cleanInvoiceNo || inv.invoice_no || '').split(/\s[-–—]\s/)[0].trim().toUpperCase().replace(/\s+/g, '');
+      return first ? [first] : [`id:${inv.id}`];
+    };
+    const openById = new Map<string, number>();
+    customerBalances.forEach(row => {
+      const name = String(row.customer?.name || '');
+      const mine = salesDetailedList.filter(inv =>
+        invoiceBelongsToCustomer(inv, row.customer, dbCustomers, dbInvoices) ||
+        String(inv.customerName || '') === name
+      );
+      const kept = new Map<string, any>();
+      mine.forEach(inv => {
+        const key = keysOf(inv)[0];
+        const prev = kept.get(key);
+        if (!prev || cleanNumber(inv.total_amount) > cleanNumber(prev.total_amount)) kept.set(key, inv);
+      });
+      mine.forEach(inv => {
+        if (kept.get(keysOf(inv)[0]) !== inv) openById.set(String(inv.id), 0);
+      });
+      const unique = [...kept.values()];
+      if (isMainMigrosName(name)) {
+        unique.forEach(inv => {
+          openById.set(String(inv.id), isMigrosUnpaidInvoice(inv, cleanNumber) ? cleanNumber(inv.total_amount) : 0);
+        });
+        return;
+      }
+      if (row.netLive <= 0.5) {
+        unique.forEach(inv => openById.set(String(inv.id), 0));
+        return;
+      }
+      const left = new Map<string, number>();
+      unique.forEach(inv => left.set(String(inv.id), cleanNumber(inv.total_amount)));
+      const pays = (row.receiptRows || []).map((r: any) => ({
+        keys: extractSalesInvoiceKeys(r.invoice_no),
+        left: cleanNumber(r.total_amount)
+      }));
+      const applyPay = (inv: any, pay: { left: number }) => {
+        const id = String(inv.id);
+        const room = left.get(id) || 0;
+        const take = Math.min(room, pay.left);
+        if (take <= 0) return;
+        left.set(id, Math.round((room - take) * 100) / 100);
+        pay.left = Math.round((pay.left - take) * 100) / 100;
+      };
+      unique.forEach(inv => {
+        const invKeys = new Set(keysOf(inv));
+        pays.forEach(pay => {
+          if (pay.left <= 0.5) return;
+          if (!pay.keys.some((k: string) => invKeys.has(k))) return;
+          applyPay(inv, pay);
+        });
+      });
+      const ordered = unique.slice().sort((a, b) => {
+        const da = sanitizeDate(a.issue_date || a.created_at) || '';
+        const db = sanitizeDate(b.issue_date || b.created_at) || '';
+        return da.localeCompare(db) || String(a.id).localeCompare(String(b.id));
+      });
+      ordered.forEach(inv => {
+        const room = left.get(String(inv.id)) || 0;
+        if (room <= 0.5) return;
+        const pay = pays.find(p => p.left > 0.5 && Math.abs(p.left - room) < 0.05);
+        if (pay) applyPay(inv, pay);
+      });
+      let pool = Math.round(pays.reduce((s, p) => s + Math.max(0, p.left), 0) * 100) / 100;
+      ordered.forEach(inv => {
+        const id = String(inv.id);
+        const room = left.get(id) || 0;
+        const take = Math.min(room, pool);
+        pool = Math.round((pool - take) * 100) / 100;
+        left.set(id, Math.round((room - take) * 100) / 100);
+      });
+      const openSum = () => unique.reduce((s, inv) => s + (left.get(String(inv.id)) || 0), 0);
+      let gap = Math.round((cleanNumber(row.netLive) - openSum()) * 100) / 100;
+      if (gap > 0.5) {
+        const refill = unique.slice().sort((a, b) => {
+          const aHit = Math.abs(cleanNumber(a.total_amount) - gap) < 0.05 ? 0 : 1;
+          const bHit = Math.abs(cleanNumber(b.total_amount) - gap) < 0.05 ? 0 : 1;
+          if (aHit !== bHit) return aHit - bHit;
+          const da = sanitizeDate(a.issue_date || a.created_at) || '';
+          const db = sanitizeDate(b.issue_date || b.created_at) || '';
+          return db.localeCompare(da) || String(b.id).localeCompare(String(a.id));
+        });
+        refill.forEach(inv => {
+          if (gap <= 0.5) return;
+          const id = String(inv.id);
+          const already = left.get(id) || 0;
+          const room = Math.max(0, cleanNumber(inv.total_amount) - already);
+          const add = Math.min(room, gap);
+          if (add <= 0) return;
+          left.set(id, Math.round((already + add) * 100) / 100);
+          gap = Math.round((gap - add) * 100) / 100;
+        });
+      }
+      unique.forEach(inv => openById.set(String(inv.id), left.get(String(inv.id)) || 0));
+    });
+    return salesDetailedList.map(inv => {
+      const known = openById.has(String(inv.id));
+      const openLeft = known ? (openById.get(String(inv.id)) || 0) : cleanNumber(inv.total_amount);
+      return { ...inv, openLeft };
+    });
+  }, [salesDetailedList, customerBalances, dbCustomers, dbInvoices]);
+
   const displayedSalesList = useMemo(() => {
-    let list = [...salesDetailedList];
+    let list = [...salesWithOpen];
 
     if (salesSearchQuery.trim()) {
       const q = salesSearchQuery.toLowerCase();
@@ -4934,12 +5047,16 @@ export default function App() {
     }
     if (salesStatusFilter !== 'all') {
       list = list.filter(item => {
-        const isPaid = item.status === 'paid';
-        return salesStatusFilter === 'paid' ? isPaid : !isPaid;
+        const isOpen = cleanNumber(item.openLeft) > 0.5;
+        return salesStatusFilter === 'paid' ? !isOpen : isOpen;
       });
     }
 
     list.sort((a, b) => {
+      const aOpen = cleanNumber(a.openLeft) > 0.5 ? 0 : 1;
+      const bOpen = cleanNumber(b.openLeft) > 0.5 ? 0 : 1;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+
       let valA = a[salesSortConfig.key] || '';
       let valB = b[salesSortConfig.key] || '';
 
@@ -4958,7 +5075,7 @@ export default function App() {
     });
 
     return list;
-  }, [salesDetailedList, salesSearchQuery, salesStatusFilter, salesSortConfig]);
+  }, [salesWithOpen, salesSearchQuery, salesStatusFilter, salesSortConfig]);
 
   const handleSalesSort = (key: string) => {
     setSalesSortConfig(prev => ({
@@ -7063,7 +7180,7 @@ export default function App() {
       selectedIds.push(String(newReceiptFormData.relatedInvoiceId));
     }
     const selectedInvs = isInvoiceKind
-      ? salesDetailedList.filter(s => selectedIds.includes(String(s.id)) && s.status !== 'paid')
+      ? salesWithOpen.filter(s => selectedIds.includes(String(s.id)) && cleanNumber(s.openLeft) > 0.5)
       : [];
     if (isInvoiceKind) {
       if (selectedInvs.length === 0) {
@@ -7093,7 +7210,7 @@ export default function App() {
       alert('Tahsilat tarihi zorunlu. Paranın bankaya girdiği günü yazın. Bugün kaydetseniz bile 23.10 ise 23.10 seçin.');
       return;
     }
-    const linkedSale = salesDetailedList.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId));
+    const linkedSale = salesWithOpen.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId));
     const sameBefore = linkedSale
       ? priorCollectionsForSale(linkedSale).filter((p: any) => Math.abs(cleanNumber(p.total_amount) - amt) < 0.02)
       : [];
@@ -7114,7 +7231,7 @@ export default function App() {
         status: 'paid'
       }]);
       if (insErr) throw insErr;
-      const linked = salesDetailedList.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId) && s.status !== 'paid');
+      const linked = salesWithOpen.find(s => String(s.id) === String(newReceiptFormData.relatedInvoiceId) && cleanNumber(s.openLeft) > 0.5);
       const sameAsInvoice = !!linked && Math.abs(cleanNumber(linked.total_amount) - amt) < 0.02;
       if (sameAsInvoice) {
         const { error: stErr } = await supabase.from('invoices').update({ status: 'paid' }).eq('id', linked.id);
@@ -10227,19 +10344,19 @@ export default function App() {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="bg-white/10 backdrop-blur-xs p-3 rounded-xl border border-white/10">
-                <span className="text-blue-200 text-[11px] block">Kayıtlı satış (cari)</span>
-                <span className="text-lg font-bold block mt-0.5">{customerBilledAllTime.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
-                <span className="text-blue-200/70 text-[10px] block mt-1">Müşteri kartlarındaki fatura toplamı. Tahsilat hem kasayı hem cari kalanı değiştirir.</span>
+                <span className="text-blue-200 text-[11px] block">Kayıtlı satış ({customerMoneyMonthLabel || 'tüm dönem'})</span>
+                <span className="text-lg font-bold block mt-0.5">{customerBilledPeriod.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                <span className="text-blue-200/70 text-[10px] block mt-1">Müşteri kartlarındaki dönem fatura ile aynı.</span>
               </div>
               <div className="bg-emerald-500/20 backdrop-blur-xs p-3 rounded-xl border border-emerald-400/20">
-                <span className="text-emerald-200 text-[11px] block">Müşteri tahsilatı (cari)</span>
-                <span className="text-lg font-bold text-emerald-300 block mt-0.5">+{customerReceiptsAllTime.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
-                <span className="text-emerald-100/80 text-[10px] block mt-1">Müşteriden gelen para. Kasaya para ekle / Hal aktarım yok.</span>
+                <span className="text-emerald-200 text-[11px] block">Müşteri tahsilatı ({customerMoneyMonthLabel || 'tüm dönem'})</span>
+                <span className="text-lg font-bold text-emerald-300 block mt-0.5">+{periodCustomerReceipts.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                <span className="text-emerald-100/80 text-[10px] block mt-1">Müşteri kartlarındaki dönem tahsilat ile aynı. Hal ayrı.</span>
               </div>
               <div className="bg-white/10 backdrop-blur-xs p-3 rounded-xl border border-white/10">
                 <span className="text-amber-200 text-[11px] block">Net cari alacak</span>
-                <span className="text-lg font-black text-amber-300 block mt-0.5">{bekleyenMusteriAlacaklari.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
-                <span className="text-amber-100/70 text-[10px] block mt-1">Müşteri kartları cari kalan ile aynı. Hal ayrı.</span>
+                <span className="text-lg font-black text-amber-300 block mt-0.5">{pendingReceivablesAllTime.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                <span className="text-amber-100/70 text-[10px] block mt-1">Müşteri {bekleyenMusteriAlacaklari.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · hal {Math.max(0, halCariKalanPending).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
               </div>
             </div>
           </div>
@@ -10301,8 +10418,8 @@ export default function App() {
               </select>
             </div>
         {(() => {
-          const uncollected = displayedSalesList.filter((i: any) => i.status !== 'paid');
-          const totalUncollectedAmt = uncollected.reduce((acc: number, cur: any) => acc + cleanNumber(cur.total_amount), 0);
+          const uncollected = displayedSalesList.filter((i: any) => cleanNumber(i.openLeft) > 0.5);
+          const totalUncollectedAmt = uncollected.reduce((acc: number, cur: any) => acc + cleanNumber(cur.openLeft), 0);
           return (
             <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 border border-emerald-200/80 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm mb-3">
               <div className="flex items-center gap-3">
@@ -10385,28 +10502,26 @@ export default function App() {
                       <td className="py-3 px-3 text-slate-600">{formatDateTR(sale.due_date)}</td>
                       <td className="py-3 px-3 text-right font-bold text-slate-900 text-sm">
                         {cleanNumber(sale.total_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                        {cleanNumber(sale.openLeft) > 0.5 && Math.abs(cleanNumber(sale.openLeft) - cleanNumber(sale.total_amount)) > 0.5 ? (
+                          <span className="block text-[10px] font-bold text-amber-700">Açık {cleanNumber(sale.openLeft).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
+                        ) : null}
                       </td>
                       <td className="py-3 px-2 text-center">
                         {isAdmin ? (
-                          sale.status === 'paid' ? (
+                          cleanNumber(sale.openLeft) <= 0.5 ? (
                             <div className="flex flex-col items-center gap-1">
                               <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-1 rounded-full">Kapalı</span>
-                              <button type="button" onClick={() => handleOpenReceiptFromSale(sale)} className="text-[10px] font-bold text-emerald-700 hover:text-emerald-900 underline">Tahsil et</button>
                               <button type="button" onClick={() => openEditSaleModal(sale)} className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline">Düzenle</button>
-                              <button type="button" onClick={() => handleSetSalePaidStatus(sale, 'unpaid')} className="text-[10px] font-bold text-slate-500 hover:text-slate-800 underline">Açığa al</button>
                             </div>
                           ) : (
                             <div className="flex flex-col items-center gap-1.5">
-                              <div className="flex gap-1">
-                                <button type="button" onClick={() => handleOpenReceiptFromSale(sale)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] px-2.5 py-1.5 rounded-lg shadow-sm">Tahsil et</button>
-                                <button type="button" onClick={() => handleSetSalePaidStatus(sale, 'paid')} className="bg-slate-800 hover:bg-slate-900 text-white font-bold text-[11px] px-2.5 py-1.5 rounded-lg shadow-sm">Kapat</button>
-                              </div>
+                              <button type="button" onClick={() => handleOpenReceiptFromSale(sale)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] px-2.5 py-1.5 rounded-lg shadow-sm">Tahsil et</button>
                               <button type="button" onClick={() => openEditSaleModal(sale)} className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline">Düzenle</button>
                             </div>
                           )
                         ) : (
-                          <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${sale.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-600 text-white'}`}>
-                            {sale.status === 'paid' ? 'Kapalı' : 'Açık'}
+                          <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${cleanNumber(sale.openLeft) <= 0.5 ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-600 text-white'}`}>
+                            {cleanNumber(sale.openLeft) <= 0.5 ? 'Kapalı' : 'Açık'}
                           </span>
                         )}
                       </td>
