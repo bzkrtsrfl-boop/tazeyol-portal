@@ -66,7 +66,9 @@ export function matchCustomer(
     })
     .sort((a, b) => normalizeName(b.name).length - normalizeName(a.name).length);
 
-  return ranked[0] || null;
+  // Birden fazla kart uyuyorsa tahmin etme. Yanlış cariye yazmaktansa eşleşmesin.
+  if (ranked.length !== 1) return null;
+  return ranked[0];
 }
 
 /** Eski dönemde tüm cariler Migros yazıldığı için fatura no → gerçek müşteri. */
@@ -114,8 +116,6 @@ function invoiceAmount(inv: any) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }
 
-export const CRC_TAHSILAT_AMOUNT = 1383480;
-
 export function isCrcSalesInvoiceDoc(inv: any) {
   const no = String(inv?.invoice_no || '').toUpperCase();
   return no.includes('EF2202600000011') || no.includes('2202600000011');
@@ -132,14 +132,7 @@ export function isCrcTahsilatDoc(inv: any) {
 
 export function isLegacyCrcInvoice(inv: any) {
   if (isCrcSalesInvoiceDoc(inv)) return true;
-  if (/CRC/i.test(String(inv?.invoice_no || ''))) return true;
-  const cat = String(inv?.category || '');
-  const isMoneyDoc =
-    cat === 'freight_sales' ||
-    cat === 'customer_collection' ||
-    cat === 'customer_advance' ||
-    inv?.direction === 'outgoing';
-  return isMoneyDoc && Math.abs(invoiceAmount(inv) - CRC_TAHSILAT_AMOUNT) < 0.05;
+  return /CRC/i.test(String(inv?.invoice_no || ''));
 }
 
 export function retitleInvoiceCustomer(invoiceNo: string, customerName: string) {

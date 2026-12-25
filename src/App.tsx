@@ -47,10 +47,9 @@ import {
 } from 'lucide-react';
 import { supabase } from './supabase';
 import { bandsFromStored, isDueThisMonthOrEarlier, scheduleFromBands, scheduleFromStored, type AmountStep, type PlanBand } from './paymentPlans';
-import { missingInvoiceGaps, tripOwnerCutoffYm, tripOwnerPatches } from './incomingHakedis';
 import { fetchProfile, PORTAL_MODULES, normalizeGroups, normalizeAccess, roleCanView, needsFinanceData, moduleAccessLevel, incomingInvoiceAccess, portalAccessBrief, type AccessLevel } from './auth';
 import UserAccessPanel from './UserAccessPanel';
-import { fetchAllRows, matchCustomer, resolveInvoiceCustomer, invoiceBelongsToCustomer, isLegacyCrcInvoice, isCrcTahsilatDoc, isCrcSalesInvoiceDoc, retitleInvoiceCustomer, findCrcCustomer, findMigrosCustomer, findAtifCustomer, findIdealTarimCustomer, eylulMisfiledOwner, isCustomerMoneyInvoice, extractSalesInvoiceKeys, type Customer } from './db';
+import { fetchAllRows, matchCustomer, resolveInvoiceCustomer, invoiceBelongsToCustomer, isCrcTahsilatDoc, isCrcSalesInvoiceDoc, extractSalesInvoiceKeys, type Customer } from './db';
 import {
   normalizeContractorKey,
   extractContractorName,
@@ -192,6 +191,29 @@ function incomeReportGiderKey(inv: any) {
   const c = String(inv?.category || '').trim();
   if (c && EXPENSE_CATEGORY_LABELS[c]) return c;
   return c || 'general_expense';
+}
+
+function isKismiOdemeRow(inv: any) {
+  return /^\s*KISMI\s*[ÖO]DEME\s*-/i.test(String(inv?.invoice_no || ''));
+}
+
+function kismiOdemeParentTitle(inv: any) {
+  return String(inv?.invoice_no || '').replace(/^\s*KISMI\s*[ÖO]DEME\s*-\s*/i, '').trim();
+}
+
+function kismiPaysOf(inv: any, all: any[]) {
+  const title = String(inv?.invoice_no || '').trim();
+  if (!title || isKismiOdemeRow(inv)) return [];
+  return (all || []).filter(p => {
+    if (!isKismiOdemeRow(p)) return false;
+    const parent = kismiOdemeParentTitle(p);
+    return parent === title || parent.startsWith(title + ' ·');
+  });
+}
+
+function giderFaturaTutari(inv: any, all: any[], amountOf: (v: any) => number) {
+  const paid = kismiPaysOf(inv, all).reduce((s, p) => s + amountOf(p?.total_amount), 0);
+  return Math.round((amountOf(inv?.total_amount) + paid) * 100) / 100;
 }
 
 function normalizeGiderTitle(no: string) {
@@ -2056,6 +2078,7 @@ export default function App() {
   const [incomeInSort, setIncomeInSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [incomeOutSort, setIncomeOutSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [incomeGiderKalemFilter, setIncomeGiderKalemFilter] = useState<string | null>(null);
+  const [incomeGiderView, setIncomeGiderView] = useState<'fatura' | 'kasa'>('fatura');
   const [collectionSort, setCollectionSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [overdueInspectionAlertOpen, setOverdueInspectionAlertOpen] = useState(true);
   const [policyExpiryAlertOpen, setPolicyExpiryAlertOpen] = useState(true);
@@ -2405,13 +2428,25 @@ export default function App() {
     setLoading(true);
     setOpsReady(false);
     try {
+      const loadFails: string[] = [];
+      let loadFailWarned = 0;
       const load = async (table: string, order?: { column: string; ascending: boolean }) => {
         try {
           return await fetchAllRows(table, order);
         } catch (err) {
           console.error(table, err);
+          if (!loadFails.includes(table)) loadFails.push(table);
           return [];
         }
+      };
+      const warnLoadFails = () => {
+        if (loadFails.length <= loadFailWarned) return;
+        loadFailWarned = loadFails.length;
+        alert(
+          'Bazı kayıtlar okunamadı. Ekran eksik görünebilir.\n' +
+          loadFails.join(', ') +
+          '\nSayfayı yenileyin. Sürerse yetki veya tablo kurulumunu kontrol edin.'
+        );
       };
       const want = (mod: string) => roleCanView(currentUserRole, portalAccess, mod);
       const finance = needsFinanceData(currentUserRole, portalAccess);
@@ -2455,9 +2490,9 @@ export default function App() {
         loadIf(want('hal_saha'), 'hal_entries', { column: 'entry_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_handovers', { column: 'hand_date', ascending: false }),
         loadIf(want('hal_saha'), 'hal_plates', { column: 'sort_order', ascending: true }),
-        loadIf(finance, 'payment_plans', { column: 'created_at', ascending: false }),
-        loadIf(finance, 'payment_plan_steps'),
-        loadIf(finance, 'payment_plan_dues', { column: 'due_date', ascending: true })
+        loadIf(want('general_expenses') || want('income_report') || want('payments'), 'payment_plans', { column: 'created_at', ascending: false }),
+        loadIf(want('general_expenses') || want('income_report') || want('payments'), 'payment_plan_steps'),
+        loadIf(want('general_expenses') || want('income_report') || want('payments'), 'payment_plan_dues', { column: 'due_date', ascending: true })
       ]);
       if (gen !== portalLoadGen.current) return;
 
@@ -2517,6 +2552,7 @@ export default function App() {
       );
       setPortalDataReady(true);
       setPortalEpoch(gen);
+      warnLoadFails();
 
       let opsFlight: Promise<void> | null = null;
       const runOps = () => {
@@ -2553,46 +2589,6 @@ export default function App() {
             loadIf(want('dis_alim'), 'dis_alim_lines', { column: 'invoice_date', ascending: false })
           ]);
           if (gen !== portalLoadGen.current) return;
-          if (isAdmin && (tripSettlementData || []).length) {
-            try {
-              const prevCut = tripOwnerCutoffYm();
-              const prevGaps = missingInvoiceGaps(
-                prevCut,
-                rentalSettlementData || [],
-                tripSettlementData || [],
-                tripPlateData || [],
-                plateRentalData || [],
-                incomingHakedisData || [],
-                aracVehicleData || [],
-                undefined,
-                false
-              );
-              const patches = tripOwnerPatches(tripSettlementData, tripPlateData, aracVehicleData, prevGaps.groups.length > 0);
-              const byName = new Map<string, string[]>();
-              patches.forEach(p => {
-                const ids = byName.get(p.contractor_name) || [];
-                ids.push(p.id);
-                byName.set(p.contractor_name, ids);
-              });
-              for (const [name, ids] of byName) {
-                for (let i = 0; i < ids.length; i += 80) {
-                  const chunk = ids.slice(i, i + 80);
-                  const { error } = await supabase.from('trip_settlements').update({ contractor_name: name }).in('id', chunk);
-                  if (error) {
-                    console.error('trip owner', error);
-                    continue;
-                  }
-                  const written = new Set(chunk);
-                  (tripSettlementData || []).forEach((t: any) => {
-                    if (written.has(t.id)) t.contractor_name = name;
-                  });
-                }
-              }
-            } catch (ownerErr) {
-              console.error('trip owner', ownerErr);
-            }
-          }
-          if (gen !== portalLoadGen.current) return;
           setDbSubcontractorsLedger(ledgerData);
           setDbIncomingHakedis(incomingHakedisData);
           setMonthlyInputRows(monthlyInputData);
@@ -2607,6 +2603,7 @@ export default function App() {
           setDbAracPlaces(aracPlaceData);
           setDbDisAlimLines(disAlimData);
           setOpsReady(true);
+          warnLoadFails();
         })();
         return opsFlight;
       };
@@ -2614,17 +2611,6 @@ export default function App() {
 
       void (async () => {
         if (gen !== portalLoadGen.current) return;
-        if (isAdmin) {
-          const dropEa = (invData || []).filter((i: any) => {
-            const no = String(i.invoice_no || '').toUpperCase().replace(/\s+/g, '');
-            return no.includes('EA12026000000001') && Math.abs(Number(i.total_amount) - 255000) < 0.5;
-          });
-          for (const inv of dropEa) {
-            await supabase.from('invoices').delete().eq('id', inv.id);
-            const ix = invData.indexOf(inv);
-            if (ix >= 0) invData.splice(ix, 1);
-          }
-        }
         let dues = paymentDues;
         if (isAdmin && paymentPlans.length) {
           try {
@@ -2635,105 +2621,7 @@ export default function App() {
           }
         }
         if (gen !== portalLoadGen.current) return;
-      const crcCard = isAdmin ? findCrcCustomer(customerData as Customer[]) : null;
-      if (crcCard) {
-        const moved = [];
-        for (const inv of invData || []) {
-          if (!isLegacyCrcInvoice(inv)) continue;
-          const patch: Record<string, string> = {};
-          if (isCrcSalesInvoiceDoc(inv) && String(inv.category || '') !== 'freight_sales') {
-            patch.category = 'freight_sales';
-          }
-          const nextNo = retitleInvoiceCustomer(inv.invoice_no, crcCard.name);
-          if (nextNo && nextNo !== inv.invoice_no) patch.invoice_no = nextNo;
-          if (!Object.keys(patch).length) continue;
-          const { error } = await supabase.from('invoices').update(patch).eq('id', inv.id);
-          if (!error) {
-            Object.assign(inv, patch);
-            moved.push(inv.id);
-          }
-        }
-        if (moved.length) setDbInvoices([...invData]);
-      }
-
-      const atifCard = isAdmin ? findAtifCustomer(customerData as Customer[]) : null;
-      const idealCard = isAdmin ? findIdealTarimCustomer(customerData as Customer[]) : null;
-      const mainMigrosCard = isAdmin ? findMigrosCustomer(customerData as Customer[]) : null;
-      if (atifCard || idealCard) {
-        const autoTahsil = (invData || []).filter((i: any) => {
-          const n = String(i.invoice_no || '');
-          if (i.category !== 'customer_collection' && i.category !== 'customer_advance') return false;
-          if (/^TAHSILAT-1510\s*-/i.test(n)) return true;
-          return /^TAHSILAT\s+-/i.test(n) && /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(n);
-        });
-        for (const inv of autoTahsil) {
-          await supabase.from('invoices').delete().eq('id', inv.id);
-          const ix = invData.indexOf(inv);
-          if (ix >= 0) invData.splice(ix, 1);
-        }
-
-        const atifSales = (invData || []).filter((i: any) => {
-          if (i.category !== 'freight_sales' && i.direction !== 'outgoing') return false;
-          const resolved = resolveInvoiceCustomer(i, customerData as Customer[], invData);
-          return resolved?.id === atifCard?.id || /ATIF/i.test(String(i.invoice_no || ''));
-        });
-        const keepAtif = new Set<string>();
-        const dropAtif: any[] = [];
-        atifSales.forEach((inv: any) => {
-          const keys = extractSalesInvoiceKeys(inv.invoice_no);
-          const d = String(inv.issue_date || '').slice(0, 10);
-          const amt = Math.round(Number(inv.total_amount) * 100);
-          const k = (keys[0] || '') + '|' + d + '|' + amt;
-          if (keepAtif.has(k)) dropAtif.push(inv);
-          else keepAtif.add(k);
-        });
-        for (const inv of dropAtif) {
-          await supabase.from('invoices').delete().eq('id', inv.id);
-          const ix = invData.indexOf(inv);
-          if (ix >= 0) invData.splice(ix, 1);
-        }
-
-        const movedSep = [];
-        for (const inv of invData || []) {
-          const who = eylulMisfiledOwner(inv);
-          if (!who) continue;
-          const card = who === 'ideal' ? idealCard : atifCard;
-          if (!card) continue;
-          const no = String(inv.invoice_no || '');
-          const resolved = resolveInvoiceCustomer(inv, customerData as Customer[], invData);
-          const onMigros = (/MIGROS|MİGROS/i.test(no) && !/DI[ŞS]\s*ALIM/i.test(no)) || resolved?.id === mainMigrosCard?.id;
-          if (!onMigros) continue;
-          const nextNo = retitleInvoiceCustomer(no, card.name);
-          if (!nextNo || nextNo === no) continue;
-          const { error } = await supabase.from('invoices').update({ invoice_no: nextNo }).eq('id', inv.id);
-          if (!error) {
-            inv.invoice_no = nextNo;
-            movedSep.push(inv.id);
-          }
-        }
-        if (movedSep.length || autoTahsil.length || dropAtif.length) setDbInvoices([...invData]);
-      }
-
-      const migrosCard = isAdmin ? findMigrosCustomer(customerData as Customer[]) : null;
-      if (migrosCard) {
-        const movedMigros = [];
-        for (const inv of invData || []) {
-          if (!isCustomerMoneyInvoice(inv)) continue;
-          if (isLegacyCrcInvoice(inv)) continue;
-          if (resolveInvoiceCustomer(inv, customerData as Customer[], invData)) continue;
-          const nextNo = retitleInvoiceCustomer(inv.invoice_no, migrosCard.name);
-          if (!nextNo || nextNo === inv.invoice_no) continue;
-          const { error } = await supabase.from('invoices').update({ invoice_no: nextNo }).eq('id', inv.id);
-          if (!error) {
-            inv.invoice_no = nextNo;
-            movedMigros.push(inv.id);
-          }
-        }
-        if (movedMigros.length) setDbInvoices([...invData]);
-      }
-        if (gen !== portalLoadGen.current) return;
         setDbPaymentPlanDues(dues);
-        setDbInvoices([...invData]);
       })();
     } catch (err) {
       console.error('Yükleme hatası:', err);
@@ -4436,13 +4324,20 @@ export default function App() {
   const cashInRows = (() => {
     const rows: any[] = [];
     const seen = new Set<string>();
+    const migrosLockKeys = new Set<string>();
     const push = (inv: any) => {
       if (!isBankCashIn(inv) || !inCashBook(inv)) return;
       const d = sanitizeDate(inv.issue_date);
       const no = String(inv.invoice_no || '');
       const kurus = Math.round(cleanNumber(inv.total_amount) * 100);
       const halKasa = /^Hal saha teslim /i.test(no) || /^Hal tahsilat /i.test(no);
-      const key = halKasa ? `hal|${inv.id || no}` : `${d}|${kurus}`;
+      const migrosBank = String(inv.id || '').startsWith('migros_bank_');
+      if (migrosBank) migrosLockKeys.add(`${d}|${kurus}`);
+      else if (!halKasa && migrosLockKeys.has(`${d}|${kurus}`)) return;
+      const title = no.trim().toLocaleUpperCase('tr-TR').replace(/\s+/g, ' ');
+      const key = halKasa || migrosBank
+        ? `id|${inv.id || no}`
+        : `${d}|${kurus}|${title}`;
       if (seen.has(key)) return;
       seen.add(key);
       rows.push(inv);
@@ -4722,6 +4617,10 @@ export default function App() {
       const sales = Array.from(groups.values()).map(arr =>
         arr.slice().sort((a: any, b: any) => cleanNumber(b.total_amount) - cleanNumber(a.total_amount))[0]
       );
+      const lastInvoiceDate = sales.reduce((latest: string, inv: any) => {
+        const d = sanitizeDate(inv.issue_date || inv.created_at);
+        return d && d > latest ? d : latest;
+      }, '');
 
       const isCariReceipt = (i: any) => {
         if (!belongsTo(i, customer)) return false;
@@ -4798,6 +4697,7 @@ export default function App() {
         billed,
         billedPeriod,
         billedAll,
+        lastInvoiceDate,
         receiptsAllTime,
         receiptRows: receiptsUnique,
         openSales,
@@ -10142,7 +10042,7 @@ export default function App() {
               <div>
                 <h3 className="font-bold text-lg text-slate-900">Müşteri Kartları</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Cari kalan, tahsil edilmemiş faturadır. Migros’ta bankanın kapattığı faturalar düşer; açıkta duran fatura kalır. Ana ekran bekleyen = bu toplam + hal.
+                  Cari kalan, tahsil edilmemiş faturadır. Migros’ta bankanın kapattığı faturalar düşer; açıkta duran fatura kalır. Ana ekran bekleyen = bu toplam + hal. Bakiyesi sıfır olan ve son 45 günde faturası gelmeyen kart listede durmaz; aramayla bulunur.
                 </p>
               </div>
               {isAdmin && (
@@ -10202,6 +10102,16 @@ export default function App() {
                     {customerBalances
                       .filter(row => {
                         const q = customerSearchTerm.trim().toLocaleLowerCase('tr-TR');
+                        if (!q) {
+                          const from = (() => {
+                            const d = new Date(`${localIsoDate()}T12:00:00`);
+                            d.setDate(d.getDate() - 45);
+                            return localIsoDate(d);
+                          })();
+                          const balanceOpen = Math.abs(cleanNumber(row.net)) > 0.5;
+                          const recentInvoice = !!row.lastInvoiceDate && row.lastInvoiceDate >= from;
+                          if (!balanceOpen && !recentInvoice) return false;
+                        }
                         if (!q) return true;
                         const c = row.customer;
                         return [c.name, c.tax_id, c.phone, c.email].join(' ').toLocaleLowerCase('tr-TR').includes(q);
@@ -12140,7 +12050,25 @@ export default function App() {
           );
           const periodPayableRows = [...planPayableRows, ...invoicePayableRows];
           const payableInReport = periodPayableRows.reduce((sum, i) => sum + cleanNumber(i.total_amount), 0);
-          const giderKalemKayitlar = [...periodExpenseRows, ...periodPayableRows];
+          const faturaSkip = new Set([
+            'customer_collection', 'customer_advance', 'cash_deposit', 'freight_sales', 'opening_balance',
+            'subcontractor_invoice', 'subcontractor_paid_outflow', 'subcontractor_advance_paid',
+            'employee_advance_paid', 'salary_payroll', 'credit_card_payment'
+          ]);
+          const faturaKayitlar = [
+            ...(dbInvoices || []).filter((i: any) => {
+              if (i.direction === 'outgoing') return false;
+              if (faturaSkip.has(String(i.category || ''))) return false;
+              if (isKismiOdemeRow(i)) return false;
+              if (/\[AVANS MAHSUP/i.test(String(i.invoice_no || ''))) return false;
+              return isDateInRange(sanitizeDate(i.issue_date) || i.issue_date);
+            }).map((i: any) => ({
+              ...i,
+              faturaTutar: giderFaturaTutari(i, dbInvoices, cleanNumber)
+            })),
+            ...planPayableRows.map((i: any) => ({ ...i, faturaTutar: cleanNumber(i.total_amount) }))
+          ];
+          const kasaKayitlar = periodExpenseRows;
           const girdi = Math.max(0, totalCollectedCash);
           const cikti = Math.max(0, totalPeriodPaidExpenses);
           const raporNet = periodProfit;
@@ -12157,7 +12085,7 @@ export default function App() {
             title: String(inv.invoice_no || '').trim() || String(inv.category || 'Gelir'),
             amount: cleanNumber(inv.total_amount)
           })), incomeInSort, cashLineGetters);
-          const outLines = sortByColumn(giderKalemKayitlar.map((inv: any) => ({
+          const outLines = sortByColumn(periodExpenseRows.map((inv: any) => ({
             date: formatDateTR(cashPayDate(inv)),
             sortDate: bookDateSortKey(cashPayDate(inv) || '', inv.created_at),
             title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
@@ -12166,9 +12094,11 @@ export default function App() {
           })), incomeOutSort, cashLineGetters);
           const giderKalemOzet = (() => {
             const sums = new Map<string, number>();
-            giderKalemKayitlar.forEach((inv: any) => {
+            const source = incomeGiderView === 'fatura' ? faturaKayitlar : kasaKayitlar;
+            source.forEach((inv: any) => {
               const cat = incomeReportGiderKey(inv);
-              sums.set(cat, (sums.get(cat) || 0) + cleanNumber(inv.total_amount));
+              const amt = incomeGiderView === 'fatura' ? cleanNumber(inv.faturaTutar) : cleanNumber(inv.total_amount);
+              sums.set(cat, (sums.get(cat) || 0) + amt);
             });
             const rows = [...sums.entries()]
               .map(([cat, amount]) => ({ cat, label: expenseCategoryLabel(cat), amount }))
@@ -12178,17 +12108,23 @@ export default function App() {
             const maxAmt = Math.max(...rows.map(r => r.amount), 1);
             return { rows, total, maxAmt };
           })();
-          const giderKalemDetay = (cat: string) => giderKalemKayitlar
-            .filter((inv: any) => incomeReportGiderKey(inv) === cat)
-            .map((inv: any) => ({
-              id: inv.id,
-              date: formatDateTR(cashPayDate(inv)),
-              title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
-              amount: cleanNumber(inv.total_amount),
-              kart: isExpensePaidByCard(inv),
-              odendi: inv.status === 'paid'
-            }))
-            .sort((a: { amount: number }, b: { amount: number }) => b.amount - a.amount);
+          const giderKalemDetay = (cat: string) => {
+            const source = incomeGiderView === 'fatura' ? faturaKayitlar : kasaKayitlar;
+            return source
+              .filter((inv: any) => incomeReportGiderKey(inv) === cat)
+              .map((inv: any) => ({
+                id: inv.id,
+                date: formatDateTR(incomeGiderView === 'fatura' ? (sanitizeDate(inv.issue_date) || inv.issue_date) : cashPayDate(inv)),
+                sortDate: incomeGiderView === 'fatura' ? (sanitizeDate(inv.issue_date) || '') : (cashPayDate(inv) || ''),
+                title: String(inv.invoice_no || '').trim() || expenseCategoryLabel(inv.category),
+                amount: incomeGiderView === 'fatura' ? cleanNumber(inv.faturaTutar) : cleanNumber(inv.total_amount),
+                kart: isExpensePaidByCard(inv),
+                odendi: inv.status === 'paid'
+              }))
+              .sort((a: { sortDate: string; amount: number }, b: { sortDate: string; amount: number }) =>
+                String(b.sortDate).localeCompare(String(a.sortDate)) || b.amount - a.amount
+              );
+          };
           const exportExcel = () => {
             exportAoaExcel([
               ['Tazeyol ERP — Gelir Gider (kasa)'],
@@ -12198,11 +12134,34 @@ export default function App() {
               ['Kasadan çıkan', cikti],
               ['Kasa net', raporNet],
               [],
-              ['Genel gider kırılımı'],
+              ['Gider kırılımı · fatura'],
               ['Kalem', 'Tutar'],
-              ...giderKalemOzet.rows.map(r => [r.label, r.amount]),
-              ['Genel gider toplam', giderKalemOzet.total],
-              ['Bunun içinde ödenecek', payableInReport],
+              ...(() => {
+                const sums = new Map<string, number>();
+                faturaKayitlar.forEach((inv: any) => {
+                  const cat = incomeReportGiderKey(inv);
+                  sums.set(cat, (sums.get(cat) || 0) + cleanNumber(inv.faturaTutar));
+                });
+                return [...sums.entries()]
+                  .map(([cat, amount]) => [expenseCategoryLabel(cat), amount] as [string, number])
+                  .sort((a, b) => b[1] - a[1]);
+              })(),
+              ['Fatura toplam', faturaKayitlar.reduce((s: number, i: any) => s + cleanNumber(i.faturaTutar), 0)],
+              [],
+              ['Gider kırılımı · kasa'],
+              ['Kalem', 'Tutar'],
+              ...(() => {
+                const sums = new Map<string, number>();
+                kasaKayitlar.forEach((inv: any) => {
+                  const cat = incomeReportGiderKey(inv);
+                  sums.set(cat, (sums.get(cat) || 0) + cleanNumber(inv.total_amount));
+                });
+                return [...sums.entries()]
+                  .map(([cat, amount]) => [expenseCategoryLabel(cat), amount] as [string, number])
+                  .sort((a, b) => b[1] - a[1]);
+              })(),
+              ['Kasa toplam', kasaKayitlar.reduce((s: number, i: any) => s + cleanNumber(i.total_amount), 0)],
+              ['Bu aralıkta ödenecek', payableInReport],
               [],
               ['Gelirler'],
               ['Tarih', 'Açıklama', 'Tutar'],
@@ -12240,7 +12199,7 @@ export default function App() {
                 <div>
                 <h3 className="font-bold text-lg text-slate-900">Gelir Gider · kasa</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Üst tarihteki kasa hareketleri. Ana sayfa nakit şeridi ile aynı. Çıkış, paranın çıktığı gündür. Gider kırılımına bu aralıktaki ödenecekler de yazılır; kasa çubuğu onları saymaz. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
+                  Üst kutular kasa hareketidir. Ana sayfa nakit şeridi ile aynı. Çıkış, paranın çıktığı gündür. Gider kırılımında Faturalar ve Kasa hareketleri ayrı durur. Satış faturası burada yok — bitmiş ay için Aylık görünüme bakın.
                 </p>
                 </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -12287,14 +12246,31 @@ export default function App() {
               </div>
             </div>
             <div>
-              <div className="flex items-end justify-between gap-3 mb-3">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-800">Gider kırılımı</h4>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Kasadan çıkan ve bu aralıktaki ödenecek. Toplam {money(giderKalemOzet.total)} ₺
-                    {payableInReport > 0.009 ? ` · ödenecek ${money(payableInReport)} ₺` : ''}
+                    {incomeGiderView === 'fatura'
+                      ? `Fatura tarihine göre. Kısmi ödeme faturayı bölmez. Toplam ${money(giderKalemOzet.total)} ₺`
+                      : `Ödeme gününe göre. Kasadan çıkan ile aynı. Toplam ${money(giderKalemOzet.total)} ₺`}
                     {' '}· kaleme basınca kayıtlar açılır
                   </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIncomeGiderView('fatura')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold ${incomeGiderView === 'fatura' ? 'bg-[#009fe3] text-white' : 'bg-white border border-slate-200 text-slate-700'}`}
+                  >
+                    Faturalar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncomeGiderView('kasa')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold ${incomeGiderView === 'kasa' ? 'bg-[#0f2744] text-white' : 'bg-white border border-slate-200 text-slate-700'}`}
+                  >
+                    Kasa hareketleri
+                  </button>
                 </div>
               </div>
               {giderKalemOzet.rows.length === 0 ? (
