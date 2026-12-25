@@ -1702,12 +1702,22 @@ export default function App() {
     try {
       const allRows: any[] = [];
       const debug: string[] = [];
+      const missingCols = new Set<string>();
       for (const file of files) {
         const data = await file.arrayBuffer();
         const workbook = XLSX.read(data, { type: 'array' });
         const parsed = rentalListeFromWorkbook(workbook);
         const fallbackMonth = rentalSettlementMonth || monthFromName(file.name) || getPreviousYearMonth();
         debug.push(`${file.name} / ${parsed.sheetName}: ${parsed.headers.filter(Boolean).slice(0, 8).join(', ')}`);
+        const heads = (parsed.headers || []).map((h: string) => foldHeader(h));
+        const hasHead = (needles: string[]) => needles.some(n => {
+          const want = foldHeader(n);
+          return heads.some(h => h === want || h.includes(want));
+        });
+        if (!hasHead(['kira', 'aylik kira', 'kira bedeli'])) missingCols.add('kira');
+        if (!hasHead(['clsm gun', 'calisma gun', 'calisma gunu'])) missingCols.add('çalışma günü');
+        if (!hasHead(['yapilan km', 'toplam km'])) missingCols.add('km');
+        if (!hasHead(['yakit kesintisi'])) missingCols.add('yakıt kesintisi');
         parsed.rows.forEach((row: any) => {
           const plate = String(excelColFuzzy(row, ['plaka', 'plak']) || '').trim().toUpperCase();
           const contractor = String(excelColFuzzy(row, ['fatura kesen', 'yuklenici', 'yuklen', 'alt yuklenici']) || '').trim();
@@ -1757,6 +1767,10 @@ export default function App() {
       if (!allRows.length) {
         alert('Plaka + fatura kesen satırı okunamadı.\n' + debug.join('\n'));
         return;
+      }
+      if (missingCols.size) {
+        const list = [...missingCols].join(', ');
+        if (!window.confirm(`Excelde şu kolonlar bulunamadı: ${list}.\nBu alanlar 0 yazılır; kira ve ödenecek düşük kalabilir.\nYine de yüklensin mi?`)) return;
       }
       const existingByKey = new Map<string, any>();
       (dbRentalSettlements || []).forEach((r: any) => {
@@ -6674,11 +6688,21 @@ export default function App() {
         (inv.term2_status !== 'paid' ? (line2 ? line2.netAmount : t2) : 0);
     }
 
-    const confirmMsg = `${inv.invoice_no}\nÖdenecek tutar (avans mahsubu düşülmüş): ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺\nBu ödemeyi onaylıyor musunuz? (Kasadan fiilen düşülecektir)`;
+    const typedPay = window.prompt(
+      'Banka hangi günde ödedi?\nBugün kaydetseniz bile ödeme başka günse o günü yazın. Örn. 24.11.2026',
+      new Date().toISOString().split('T')[0]
+    );
+    if (typedPay === null) return;
+    const payDate = sanitizeDate(String(typedPay).trim());
+    if (!payDate || !/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
+      alert('Geçerli bir tarih girin. Örn. 24.11.2026');
+      return;
+    }
+    const confirmMsg = `${inv.invoice_no}\nÖdenecek tutar (avans mahsubu düşülmüş): ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺\nKasa günü: ${formatDateTR(payDate)}\nBu ödemeyi onaylıyor musunuz? (Kasadan fiilen düşülecektir)`;
     if (!window.confirm(confirmMsg)) return;
 
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = payDate;
       const updates: any = {};
 
       if (term === 'term1') {
@@ -7180,26 +7204,21 @@ export default function App() {
 
     try {
       const title = String(item.invoice_no || '');
-      let invoiceNoToRevert = '';
+      const keys = extractSalesInvoiceKeys(title);
+      const keySet = new Set(keys);
+      const matches = keys.length
+        ? (dbInvoices || []).filter((inv: any) => {
+            if (inv.category !== 'freight_sales' && inv.direction !== 'outgoing') return false;
+            if (isCrcTahsilatDoc(inv)) return false;
+            return extractSalesInvoiceKeys(inv.invoice_no).some((k: string) => keySet.has(k));
+          })
+        : [];
 
-      // 1. Başlıktan fatura numarasını ayıkla
-      if (title.includes(' - ')) {
-        const parts = title.split(' - ');
-        if (parts.length > 1) {
-          invoiceNoToRevert = parts[1].replace('THS-', '').trim();
-        }
-      }
-
-      // 2. Varsa bağlı satış faturasını tekrar açık (unpaid) yap
-      if (invoiceNoToRevert) {
-        const matchedInvoice = dbInvoices.find(inv => 
-          (inv.category === 'freight_sales' || inv.direction === 'outgoing') &&
-          String(inv.invoice_no || '').toUpperCase().includes(invoiceNoToRevert.toUpperCase())
-        );
-
-        if (matchedInvoice) {
-          await supabase.from('invoices').update({ status: 'unpaid' }).eq('id', matchedInvoice.id);
-        }
+      // Bağlı satış yalnız tek faturaya net uyuyorsa yeniden açılır. Tahminle başka fatura açılmaz.
+      if (matches.length === 1) {
+        await supabase.from('invoices').update({ status: 'unpaid' }).eq('id', matches[0].id);
+      } else if (matches.length > 1) {
+        alert('Bu tahsilat birden fazla faturaya uyuyor. Fatura durumu değiştirilmedi. Tahsilat silinecek, kasa güncellenecek.');
       }
 
       // 3. Kasadaki bağlantılı hareket kayıtlarını temizle (genel giderler/kasa tablosu)
@@ -7540,13 +7559,23 @@ export default function App() {
     }
     const leftover = Math.round((remaining - payAmt) * 100) / 100;
     const payLabel = leftover <= 0.009 ? 'Kalanın tamamı' : 'Kısmi';
+    const typedPay = window.prompt(
+      'Para hangi gün kasadan çıktı?\nBugün kaydetseniz bile banka başka gün çektiyse o günü yazın. Örn. 24.11.2026',
+      new Date().toISOString().split('T')[0]
+    );
+    if (typedPay === null) return;
+    const payDate = sanitizeDate(String(typedPay).trim());
+    if (!payDate || !/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
+      alert('Geçerli bir tarih girin. Örn. 24.11.2026');
+      return;
+    }
     if (!window.confirm(
-      `${item.invoice_no}\n${payLabel}: ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ kasadan düşecek.` +
+      `${item.invoice_no}\n${payLabel}: ${payAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺\nKasa günü: ${formatDateTR(payDate)}` +
       (leftover > 0.009 ? `\nBekleyenlerde kalan: ${leftover.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺` : '\nFatura kapanacak.')
     )) return;
 
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = payDate;
       if (leftover <= 0.009) {
         const { error } = await supabase
           .from('invoices')
@@ -14296,6 +14325,22 @@ export default function App() {
               e.preventDefault();
               const amt = cleanNumber(newSaleFormData.amount);
               if (!newSaleFormData.invoiceNo || amt <= 0) return;
+              if (editingSaleId) {
+                const sale = (dbInvoices || []).find((i: any) => String(i.id) === String(editingSaleId));
+                const prior = sale ? priorCollectionsForSale(sale) : [];
+                const collected = prior.reduce((s: number, p: any) => s + cleanNumber(p.total_amount), 0);
+                const oldAmt = cleanNumber(sale?.total_amount);
+                const oldTitle = String(sale?.invoice_no || '');
+                const nextTitle = newSaleFormData.customerName ? `${newSaleFormData.invoiceNo} - ${newSaleFormData.customerName}` : newSaleFormData.invoiceNo;
+                const moneyOrNameChanged = Math.abs(oldAmt - amt) > 0.009 || oldTitle !== nextTitle;
+                if (prior.length && moneyOrNameChanged) {
+                  const lines = prior.map((p: any) => `${formatDateTR(p.issue_date)} · ${moneyTr(cleanNumber(p.total_amount))} ₺`).join('\n');
+                  if (!window.confirm(`Bu faturaya bağlı tahsilat var. Tahsilat satırları değişmez.\n${lines}\n\nFatura tutarı veya müşteri değişince açık kalan yeniden hesaplanır. Devam edilsin mi?`)) return;
+                }
+                if (collected > amt + 0.02) {
+                  if (!window.confirm(`Tahsil edilen ${moneyTr(collected)} ₺, yeni fatura tutarından büyük. Fatura yine de güncellensin mi?`)) return;
+                }
+              }
               try {
                 const invTitle = newSaleFormData.customerName ? `${newSaleFormData.invoiceNo} - ${newSaleFormData.customerName}` : newSaleFormData.invoiceNo;
                 const row: any = {
