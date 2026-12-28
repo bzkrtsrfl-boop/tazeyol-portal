@@ -244,7 +244,7 @@ export default function TripSettlementsPage({
   };
 
   const addDepot = async () => {
-    if (!isAdmin) return;
+    if (!canEditModule) return;
     const label = depotName.trim();
     if (!label) {
       alert('Depo adı yazın.');
@@ -270,7 +270,7 @@ export default function TripSettlementsPage({
   };
 
   const renameDepot = async (d: FiloDepot) => {
-    if (!isAdmin) return;
+    if (!canEditModule) return;
     const label = (depotEdits[d.id] ?? d.label).trim();
     if (!label) {
       alert('Depo adı boş olamaz.');
@@ -293,7 +293,7 @@ export default function TripSettlementsPage({
   };
 
   const savePlate = async () => {
-    if (!isAdmin) return;
+    if (!canEditModule) return;
     const plate = plateForm.plate.trim().toUpperCase().replace(/\s+/g, '');
     const contractor_name = plateForm.contractor_name.trim();
     if (!plate || !contractor_name || !plateForm.depot) {
@@ -338,7 +338,7 @@ export default function TripSettlementsPage({
   };
 
   const deletePlate = async (p: any) => {
-    if (!isAdmin) return;
+    if (!canEditModule) return;
     const key = String(p.plate || '').toUpperCase().replace(/\s+/g, '');
     const plateKeys = [...new Set([key, String(p.plate || '').trim()].filter(Boolean))];
     if (!window.confirm(`${p.plate} silinsin mi? Aylık yakıt/toplam satırları da silinir. Kasa ve cariye bağlı değildir.`)) return;
@@ -366,13 +366,13 @@ export default function TripSettlementsPage({
 
   return (
     <div className="space-y-3">
-      {tab === 'tanim' && (isAdmin || role === 'reporter') && (
+      {tab === 'tanim' && (canEditModule || isAdmin || role === 'reporter') && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
           <div className="flex justify-between items-center gap-2">
-            {!isAdmin && <p className="text-xs font-semibold text-slate-600">Salt okuma. Depo ve plaka değişmez.</p>}
+            {!canEditModule && <p className="text-xs font-semibold text-slate-600">Salt okuma. Depo ve plaka değişmez.</p>}
             <button type="button" onClick={() => setTab('list')} className="ml-auto px-3 py-1.5 rounded-lg border text-xs font-bold">Listeye dön</button>
           </div>
-          <fieldset disabled={!isAdmin} className="border-0 p-0 m-0 min-w-0 space-y-3">
+          <fieldset disabled={!canEditModule} className="border-0 p-0 m-0 min-w-0 space-y-3">
           <div className="space-y-3">
           <div className="p-3 rounded-xl bg-slate-50 border space-y-2">
             <div className="text-xs font-bold text-slate-700">Depolar</div>
@@ -520,7 +520,7 @@ export default function TripSettlementsPage({
                     Yakıt bizden {fuelTrack.fromUs} · eksik {fuelTrack.missing}
                   </button>
                 )}
-                {(isAdmin || role === 'reporter') && (
+                {(canEditModule || isAdmin || role === 'reporter') && (
                   <button type="button" onClick={() => setTab('tanim')} className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">
                     Plaka ve depolar
                   </button>

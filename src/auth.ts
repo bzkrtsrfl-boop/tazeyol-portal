@@ -215,16 +215,21 @@ export function normalizeAccess(raw: any): Record<string, AccessLevel> {
 }
 
 export async function fetchProfile(userId: string): Promise<PortalProfile | null> {
-  let { data, error } = await supabase
-    .from('profiles')
-    .select('role, rental_work_group, rental_work_groups, filo_depots, portal_access, full_name, is_active')
-    .eq('id', userId)
-    .maybeSingle();
-
-  if (error && /rental_work_groups|portal_access|filo_depots|is_active/i.test(error.message || '')) {
-    const fallback = await supabase.from('profiles').select('role, rental_work_group, full_name').eq('id', userId).maybeSingle();
-    data = fallback.data as any;
-    error = fallback.error;
+  const selects = [
+    'role, rental_work_group, rental_work_groups, filo_depots, portal_access, full_name, is_active',
+    'role, rental_work_group, rental_work_groups, portal_access, full_name, is_active',
+    'role, rental_work_group, portal_access, full_name',
+    'role, portal_access, full_name',
+    'role, rental_work_group, full_name'
+  ];
+  let data: any = null;
+  let error: { message?: string } | null = null;
+  for (const cols of selects) {
+    const res = await supabase.from('profiles').select(cols).eq('id', userId).maybeSingle();
+    data = res.data;
+    error = res.error;
+    if (!error) break;
+    if (!/rental_work_groups|portal_access|filo_depots|is_active|rental_work_group/i.test(error.message || '')) break;
   }
 
   if (error) {

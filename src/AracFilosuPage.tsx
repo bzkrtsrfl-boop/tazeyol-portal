@@ -313,7 +313,7 @@ export default function AracFilosuPage({
   };
 
   const openNew = () => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     setEditingId(null);
     setForm(applyPrefixDefaults('OM', 'FL', { ...emptyForm }));
     setOpen(true);
@@ -400,7 +400,7 @@ export default function AracFilosuPage({
 
   const save = async () => {
     if (!canEdit) return;
-    if (!editingId && !isAdmin) return;
+    if (!editingId && !canEdit) return;
     const plate = formatPlateDisplay(form.plate);
     const contractor_name = form.contractor_name.trim();
     const brand = form.brand.trim();
@@ -465,7 +465,7 @@ export default function AracFilosuPage({
     setBusy(true);
     let vehicleId = editingId;
     if (editingId) {
-      const body = isAdmin
+      const body = canEdit
         ? payload
         : {
             contractor_name,
@@ -559,7 +559,7 @@ export default function AracFilosuPage({
   };
 
   const remove = async (v: any) => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     if (!window.confirm(`${v.plate} künyeden silinsin mi? Filo plaka tanımı da kalkar. Aylık yakıt satırı durur.`)) return;
     setBusy(true);
     await syncFiloPlates(v.plate, null, '', []);
@@ -573,7 +573,7 @@ export default function AracFilosuPage({
   };
 
   const addCode = async (kind: 'job' | 'place') => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const src = kind === 'job' ? newJob : newPlace;
     const code = src.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
     const label = src.label.trim();
@@ -598,7 +598,7 @@ export default function AracFilosuPage({
   };
 
   const renameCode = async () => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const code = renamePick.trim();
     const label = renameLabel.trim();
     if (!code || !label) {
@@ -634,7 +634,7 @@ export default function AracFilosuPage({
           <button type="button" disabled={!listed.length || pdfBusy} onClick={() => void exportPdf()} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
             <Download className="w-4 h-4" /> {pdfBusy ? 'PDF…' : 'PDF'}
           </button>
-          {isAdmin && (
+          {canEdit && (
             <button type="button" onClick={openNew} className="px-3 py-2 rounded-xl bg-[#009fe3] text-white text-xs font-bold flex items-center gap-1.5">
               <Plus className="w-4 h-4" /> Plaka tanımla
             </button>
@@ -684,7 +684,7 @@ export default function AracFilosuPage({
         <span className="text-slate-400 font-semibold ml-auto">Listede {listed.length} / {(vehicles || []).length} araç</span>
       </div>
 
-      {isAdmin && (
+      {canEdit && (
         <div className="text-xs p-3 rounded-xl bg-slate-50 border space-y-2">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             <div className="flex flex-wrap gap-2 items-end">
@@ -810,7 +810,7 @@ export default function AracFilosuPage({
                     <button type="button" className="px-2 py-1 text-blue-700 font-bold" onClick={() => openEdit(v)}>
                       <Edit2 className="w-3.5 h-3.5 inline mr-1" />{canEdit ? 'Değiştir' : 'Gör'}
                     </button>
-                    {isAdmin && (
+                    {canEdit && (
                       <button type="button" disabled={busy} className="px-2 py-1 text-rose-700 font-bold" onClick={() => void remove(v)}>
                         <Trash2 className="w-3.5 h-3.5 inline mr-1" />Sil
                       </button>
@@ -837,12 +837,12 @@ export default function AracFilosuPage({
             <fieldset disabled={!canEdit} className="border-0 p-0 m-0 min-w-0 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <label className="font-semibold">İş
-                <select disabled={!isAdmin} value={form.job_code} onChange={e => setForm(applyPrefixDefaults(e.target.value, form.place_code, form))} className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white disabled:bg-slate-50">
+                <select disabled={!canEdit} value={form.job_code} onChange={e => setForm(applyPrefixDefaults(e.target.value, form.place_code, form))} className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white disabled:bg-slate-50">
                   {jobList.map((j: any) => <option key={j.code} value={j.code}>{j.code} · {j.label}</option>)}
                 </select>
               </label>
               <label className="font-semibold">Yer
-                <select disabled={!isAdmin} value={form.place_code} onChange={e => setForm(applyPrefixDefaults(form.job_code, e.target.value, form))} className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white disabled:bg-slate-50">
+                <select disabled={!canEdit} value={form.place_code} onChange={e => setForm(applyPrefixDefaults(form.job_code, e.target.value, form))} className="mt-1 w-full px-2 py-1.5 border rounded-lg bg-white disabled:bg-slate-50">
                   {placeList.map((p: any) => <option key={p.code} value={p.code}>{p.code} · {p.label}</option>)}
                 </select>
               </label>
@@ -853,7 +853,7 @@ export default function AracFilosuPage({
               </div>
               <label className="font-semibold">Plaka
                 <input
-                  disabled={!isAdmin}
+                  disabled={!canEdit}
                   value={form.plate}
                   onChange={e => setForm({ ...form, plate: e.target.value.toLocaleUpperCase('tr-TR') })}
                   onBlur={() => setForm(f => ({ ...f, plate: formatPlateDisplay(f.plate) }))}

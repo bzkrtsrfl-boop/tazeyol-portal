@@ -1324,10 +1324,29 @@ export default function App() {
       filo_depots: nextRole === 'saha' && nextAccess.trip_settlements ? nextFilo : [],
       portal_access: nextRole === 'saha' ? nextAccess : {}
     };
-    const { error } = await supabase.from('profiles').update(payload).eq('id', user.id);
-    if (error) {
-      alert('Kullanıcı kaydedilemedi: ' + (error.message || '') + ( /portal_access|rental_work_groups|filo_depots/i.test(error.message || '') ? ' setup_trip_settlements.sql dosyasını bir kez Run edin.' : ''));
+    const { error: rpcErr } = await supabase.rpc('admin_save_portal_profile', {
+      p_user_id: user.id,
+      p_full_name: payload.full_name,
+      p_role: nextRole,
+      p_rental_work_groups: payload.rental_work_groups,
+      p_rental_work_group: payload.rental_work_group,
+      p_filo_depots: payload.filo_depots,
+      p_portal_access: payload.portal_access
+    });
+    if (rpcErr && !/admin_save_portal_profile|does not exist|schema cache/i.test(rpcErr.message || '')) {
+      alert('Kullanıcı kaydedilemedi: ' + (rpcErr.message || ''));
       return false;
+    }
+    if (rpcErr) {
+      const { data: saved, error } = await supabase.from('profiles').update(payload).eq('id', user.id).select('id, portal_access, role').maybeSingle();
+      if (error) {
+        alert('Kullanıcı kaydedilemedi: ' + (error.message || '') + ( /portal_access|rental_work_groups|filo_depots/i.test(error.message || '') ? ' setup_trip_settlements.sql dosyasını bir kez Run edin.' : ''));
+        return false;
+      }
+      if (!saved) {
+        alert('Kullanıcı kaydı yazılmadı. Yetki veritabanına geçmedi. setup_portal_edit_writes.sql dosyasını SQL Editor’da bir kez Run edin.');
+        return false;
+      }
     }
     setPortalUsers(prev => prev.map((u: any) => u.id === user.id ? { ...u, ...payload, email: nextEmail } : u));
     if (user.id === currentUserId) {
@@ -1640,7 +1659,7 @@ export default function App() {
 
   const handleSaveRentalTariff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!canEditMod('rental_settlements')) return;
     if (!rentalTariffForm.province.trim() || !rentalTariffForm.vehicle_type) {
       alert('İl ve araç tipi zorunludur.');
       return;
@@ -1678,7 +1697,7 @@ export default function App() {
   };
 
   const handleDeleteRentalTariff = async (id: string) => {
-    if (!isAdmin) return;
+    if (!canEditMod('rental_settlements')) return;
     if (!window.confirm('Bu il / araç tipi tarifesi silinsin mi?')) return;
     const { error } = await supabase.from('rental_settlement_tariffs').delete().eq('id', id);
     if (error) {
@@ -1690,7 +1709,7 @@ export default function App() {
 
   const handleImportRentalSettlements = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    if (!files.length || !isAdmin) return;
+    if (!files.length || !canEditMod('rental_settlements')) return;
     const monthFromName = (name: string) => {
       const n = foldHeader(name);
       const year = n.match(/20(\d{2})/) ? `20${n.match(/20(\d{2})/)![1]}` : '';
@@ -1946,7 +1965,7 @@ export default function App() {
   };
 
   const handleImportPlateRentals = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!isAdmin) return;
+    if (!canEditMod('plate_rentals')) return;
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -1998,7 +2017,7 @@ export default function App() {
   };
 
   const setDisAlimMonthClosed = async (ym: string, closed: boolean) => {
-    if (!isAdmin) return;
+    if (!canEditMod('dis_alim')) return;
     const label = yearMonthTrLabel(ym);
     const ok = closed
       ? window.confirm(`${label} faturası kesildi olarak işaretlensin mi? Ana sayfadaki uyarı kalkar. Sonraki ay, o ay bittikten sonra ayrıca hatırlatılır.`)
@@ -3266,7 +3285,7 @@ export default function App() {
   const [cardPayOpen, setCardPayOpen] = useState<null | { card: any; amount: string; date: string; cutStatement: boolean }>(null);
 
   const openCardPay = (card: any, type: 'full' | 'min' | 'partial') => {
-    if (!isAdmin) return;
+    if (!canEditMod('credit_cards')) return;
     const fullAmt = cleanNumber(card.statement_amount);
     const minAmt = cleanNumber(card.min_payment_amount);
     const preset = type === 'min' && minAmt > 0 ? minAmt : type === 'partial' && minAmt > 0 && minAmt < fullAmt ? minAmt : fullAmt;
@@ -3279,7 +3298,7 @@ export default function App() {
   };
 
   const saveCardPayment = async () => {
-    if (!cardPayOpen || !isAdmin) return;
+    if (!cardPayOpen || !canEditMod('credit_cards')) return;
     const card = cardPayOpen.card;
     const fullAmt = cleanNumber(card.statement_amount);
     const minAmt = cleanNumber(card.min_payment_amount);
@@ -3607,7 +3626,7 @@ export default function App() {
 
   // TOPLU ALTYÜKLENİCİ IBAN EXCELİ YÜKLEME
   const handleImportSubIbanExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!isAdmin) return;
+    if (!canEditMod('sub_ibans')) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -3732,7 +3751,7 @@ export default function App() {
 
   // TOPLU SATIŞ FATURASI EXCELİ YÜKLEME (Fatura no & Düzenleme tarihi UYUMLU)
   const handleImportSalesInvoicesExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!isAdmin) return;
+    if (!canEditMod('sales_customers')) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -3977,7 +3996,7 @@ export default function App() {
     field: 'invoice_rev' | 'fuel' | 'hgs' | 'included',
     raw: string | boolean
   ) => {
-    if (!isAdmin) return;
+    if (!canEditMod('profitability')) return;
     const plateKey = String(plate || '').trim();
     if (!plateKey) return;
     if (
@@ -6516,8 +6535,8 @@ export default function App() {
   };
 
   const handleConfirmPaymentBatch = async (batch: any) => {
-    if (!isAdmin) {
-      alert('Ödendi işle yalnız yönetici hesabıyla yapılır.');
+    if (!canEditMod('payments')) {
+      alert('Bu menüde işlem yetkisi yok.');
       return;
     }
     if (String(batch.status) === 'paid') {
@@ -6657,7 +6676,7 @@ export default function App() {
   };
 
   const handleCancelPaymentBatch = async (batch: any) => {
-    if (!isAdmin) return;
+    if (!canEditMod('payments')) return;
     if (String(batch.status) === 'paid') {
       alert('Ödendi işlenmiş parti iptal edilmez.');
       return;
@@ -6673,7 +6692,7 @@ export default function App() {
 
   // 11. HAKEDİŞ SATIRINDA ESNEK VADE ÖDEME (1. Vade / 2. Vade / Tümü)
   const handlePaySubcontractorTerm = async (inv: any, term: 'term1' | 'term2' | 'both') => {
-    if (!isAdmin) return;
+    if (!canEditMod('subcontractors') && !canEditMod('payments')) return;
     const t1 = cleanNumber(inv.term1_amount || (inv.total_amount / 2));
     const t2 = cleanNumber(inv.term2_amount || (inv.total_amount / 2));
     const line1 = decoratedBankByLineId.get(`${inv.id}-term1`);
@@ -7057,7 +7076,7 @@ export default function App() {
   };
 
   const handleSetSalePaidStatus = async (sale: any, nextStatus: 'paid' | 'unpaid') => {
-    if (!isAdmin) return;
+    if (!canEditMod('sales_customers') && !canEditMod('collections')) return;
     const no = sale.invoice_no || sale.cleanInvoiceNo;
     if (nextStatus === 'paid') {
       const prior = priorCollectionsForSale(sale);
@@ -7076,7 +7095,7 @@ export default function App() {
   };
 
   const openEditSaleModal = (sale: any) => {
-    if (!isAdmin || !sale?.id) return;
+    if (!canEditMod('sales_customers') || !sale?.id) return;
     const cust = sale.customerName && sale.customerName !== 'Eşleşmeyen müşteri' ? String(sale.customerName) : '';
     setEditingSaleId(sale.id);
     setNewSaleFormData({
@@ -7092,6 +7111,10 @@ export default function App() {
 
   const handleSaveNewReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditMod('collections') && !canEditMod('sales_customers')) {
+      alert('Bu menüde işlem yetkisi yok.');
+      return;
+    }
     if (!String(newReceiptFormData.customerName || '').trim()) {
       alert('Müşteri seçiniz.');
       return;
@@ -7179,7 +7202,7 @@ export default function App() {
   };
 
   const handleUpdateReceiptDate = async (item: any, nextDate: string) => {
-    if (!isAdmin || !item?.id) return;
+    if (!canEditMod('collections') || !item?.id) return;
     const collectedOn = sanitizeDate(nextDate);
     if (!collectedOn) {
       alert('Geçerli bir tahsilat tarihi seçin.');
@@ -7199,7 +7222,7 @@ export default function App() {
   };
 // TAHSİLAT SİLME, KASADAN DÜŞME VE FATURAYI GERİ AÇMA
   const handleDeleteReceipt = async (item: any) => {
-    if (!isAdmin) return;
+    if (!canEditMod('collections')) return;
     if (!window.confirm(`${item.invoice_no}\nBu tahsilatı silmek istediğinize emin misiniz? Varsa bağlı satış faturası tekrar açık duruma dönecek ve tutar kasadan/bankadan düşülecektir.`)) return;
 
     try {
@@ -7449,7 +7472,7 @@ export default function App() {
   };
 
   const handleExecuteBulkSalaryPay = async () => {
-    if (!isAdmin) return;
+    if (!canEditMod('employees')) return;
     const selectedIds = Object.keys(bulkSalaryItems).filter(id => bulkSalaryItems[Number(id)].selected);
     if (selectedIds.length === 0) {
       alert('Lütfen en az bir personel seçiniz.');
@@ -7483,7 +7506,7 @@ export default function App() {
 
   const handleExecuteSingleSalaryPay = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!canEditMod('employees')) return;
     const picked = singlePayLines.filter(l => l.selected && l.amount > 0.009);
     const pickedSum = Math.round(picked.reduce((s, l) => s + l.amount, 0) * 100) / 100;
     const extraAmt = Math.round(parseLocaleNumber(singlePayExtraAmount) * 100) / 100;
@@ -7536,7 +7559,7 @@ export default function App() {
   };
 
   const handlePartialPayGeneralExpense = async (item: any) => {
-    if (!isAdmin) return;
+    if (!canEditMod('general_expenses')) return;
     if (String(item.status) === 'paid') return;
     const remaining = Math.round(cleanNumber(item.total_amount) * 100) / 100;
     if (remaining <= 0) {
@@ -7629,6 +7652,10 @@ export default function App() {
  // 17. GENEL GİDER / TEDARİKÇİ EKLEME & DÜZENLEME
   const handleSaveGeneralExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditMod('general_expenses')) {
+      alert('Bu menüde işlem yetkisi yok.');
+      return;
+    }
     if (generalExpenseSaveBusy) return;
     const amt = cleanNumber(expenseFormData.amount);
     if (amt <= 0) {
@@ -7822,7 +7849,7 @@ export default function App() {
   };
 
   const openPaymentPlanEditor = (plan?: any) => {
-    if (!isAdmin) return;
+    if (!canEditMod('general_expenses')) return;
     if (!plan) {
       setEditingPlanId(null);
       setPlanForm(emptyPlanForm());
@@ -7852,7 +7879,7 @@ export default function App() {
 
   const handleSavePaymentPlan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!canEditMod('general_expenses')) return;
     const title = planForm.title.trim();
     const built = planBandsFromForm();
     if (built.error) {
@@ -7983,7 +8010,7 @@ export default function App() {
   };
 
   const openExpenseFromPlanDue = async (item: any) => {
-    if (!isAdmin) return;
+    if (!canEditMod('general_expenses')) return;
     const due = (dbPaymentPlanDues || []).find((d: any) => String(d.id) === String(item.planDueId));
     const plan = due && (dbPaymentPlans || []).find((p: any) => String(p.id) === String(due.plan_id));
     if (!due || !plan) return;
@@ -8062,7 +8089,7 @@ export default function App() {
   };
 
   const handleStopPaymentPlan = async (plan: any) => {
-    if (!isAdmin) return;
+    if (!canEditMod('general_expenses')) return;
     if (!window.confirm(`${plan.title} dursun mu?\nAçılmış ödenmemiş aylar listede kalır. Sonraki aylar listeye düşmez.`)) return;
     const { error } = await supabase.from('payment_plans').update({ active: false }).eq('id', plan.id);
     if (error) {
@@ -8102,7 +8129,7 @@ export default function App() {
 
   const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!canEditMod('customers')) return;
     const name = customerFormData.name.trim();
     if (!name) {
       alert('Müşteri unvanı zorunludur.');
@@ -8133,7 +8160,7 @@ export default function App() {
   };
 
   const handleDeleteCustomer = async (customer: Customer) => {
-    if (!isAdmin) return;
+    if (!canEditMod('customers')) return;
     if (!window.confirm(`${customer.name} kartı silinsin mi? Eski faturalar durur; yeni Excel eşleşmesi bu unvanı bulamaz.`)) return;
     try {
       const { error } = await supabase.from('customers').delete().eq('id', customer.id);
@@ -9676,7 +9703,7 @@ export default function App() {
                       <span className="text-xs font-bold text-slate-800">{rem.label} dış alım tablosu dolu, kesilmemiş fatura var</span>
                       <span className="block text-[11px] text-slate-500">{rem.count} satır · {rem.fee.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</span>
                     </button>
-                    {isAdmin && (
+                    {canEditMod('dis_alim') && (
                       <button
                         type="button"
                         onClick={() => { void setDisAlimMonthClosed(rem.ym, true); }}
@@ -10074,7 +10101,7 @@ export default function App() {
                   Cari kalan, tahsil edilmemiş faturadır. Migros’ta bankanın kapattığı faturalar düşer; açıkta duran fatura kalır. Ana ekran bekleyen = bu toplam + hal. Bakiyesi sıfır olan ve son 45 günde faturası gelmeyen kart listede durmaz; aramayla bulunur.
                 </p>
               </div>
-              {isAdmin && (
+              {canEditMod('customers') && (
                 <button
                   onClick={() => openCustomerModal()}
                   className="bg-[#009fe3] hover:bg-[#0087c2] text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5">
@@ -10189,7 +10216,7 @@ export default function App() {
                               >
                                 Faturalar
                               </button>
-                              {isAdmin && (
+                              {canEditMod('customers') && (
                                 <>
                               <button type="button" onClick={() => openCustomerModal(c)} className="p-1.5 text-slate-500 hover:text-blue-600"><Edit2 className="w-4 h-4 inline" /></button>
                               <button type="button" onClick={() => handleDeleteCustomer(c)} className="p-1.5 text-slate-500 hover:text-rose-600"><Trash2 className="w-4 h-4 inline" /></button>
@@ -10239,7 +10266,7 @@ export default function App() {
             <DisAlimPage
               rows={dbDisAlimLines}
               canEdit={canEditMod('dis_alim')}
-              canCloseMonth={isAdmin}
+              canCloseMonth={canEditMod('dis_alim')}
               closedMonths={disAlimClosedMonths}
               focusYm={disAlimFocusYm}
               onSetMonthClosed={setDisAlimMonthClosed}
@@ -10260,7 +10287,7 @@ export default function App() {
                 <h4 className="text-lg font-black tracking-tight mt-0.5">{dbCustomers.length} kayıtlı müşteri</h4>
                 <p className="text-blue-100 text-[11px] mt-1">Excel yüklemeden önce Müşteri Kartları menüsünden unvanları tanıtın.</p>
               </div>
-              {isAdmin && (
+              {(canEditMod('collections') || canEditMod('sales_customers')) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -10306,7 +10333,7 @@ export default function App() {
                 <h3 className="font-bold text-lg text-slate-900">Müşteri Satış & Cari Takip</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Müşteri unvanı, fatura tarihi ve tek tıkla tahsilat kapama.</p>
               </div>
-              {isAdmin && (
+              {canEditMod('sales_customers') && (
                 <div className="flex items-center gap-2">
                   <label className="cursor-pointer bg-slate-800 hover:bg-slate-900 text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
                     <FileUp className="w-4 h-4" /> Satış Faturası Exceli Yükle (Toplu)
@@ -10446,7 +10473,7 @@ export default function App() {
                         ) : null}
                       </td>
                       <td className="py-3 px-2 text-center">
-                        {isAdmin ? (
+                        {(canEditMod('sales_customers') || canEditMod('collections')) ? (
                           cleanNumber(sale.openLeft) <= 0.5 ? (
                             <div className="flex flex-col items-center gap-1">
                               <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-1 rounded-full">Kapalı</span>
@@ -10619,13 +10646,13 @@ export default function App() {
               </th>
                     <th className="py-3 px-3">1 nci ödeme</th>
                     <th className="py-3 px-3">2 nci ödeme</th>
-                    {isAdmin && <th className="py-3 px-3 text-center">İşlem</th>}
+                    {canEditMod('subcontractors') && <th className="py-3 px-3 text-center">İşlem</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {!visibleHakedisRows.rows.length && (
                     <tr>
-                      <td colSpan={isAdmin ? 6 : 5} className="py-10 text-center text-slate-400">
+                      <td colSpan={canEditMod('subcontractors') ? 6 : 5} className="py-10 text-center text-slate-400">
                         Bu süzgeçte hakediş faturası yok. Üstten “Tüm Faturalar”ı deneyin.
                       </td>
                     </tr>
@@ -10658,7 +10685,7 @@ export default function App() {
             )}
             <span className="text-[10px] text-slate-400">{isT2Paid ? 'Ödendi' : formatDateTR(contractorTermPayDate(sanitizeDate(inv.issue_date), 'term2', inv.term2_due_date))}</span>
           </td>
-                        {isAdmin && (
+                        {canEditMod('subcontractors') && (
                           <td className="py-3 px-3 text-center">
                             <div className="flex items-center justify-center gap-1.5 flex-wrap">
                               <button 
@@ -10799,7 +10826,7 @@ export default function App() {
                 <h3 className="font-bold text-lg text-slate-900">Alt Yüklenici Tanımları ({dbSubcontractors.length} kart{dbSubcontractors.some((s: any) => s.is_active === false) ? `, ${dbSubcontractors.filter((s: any) => s.is_active === false).length} pasif` : ''})</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Pasif kart yalnız bu listede durur. Cari, hakediş, banka ve gelen fatura kutusunda çıkmaz. Kayıt silinmez; aktife alınca geri gelir.</p>
               </div>
-              {isAdmin && (
+              {canEditMod('sub_ibans') && (
                 <div className="flex items-center gap-2">
                   <label className="cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition">
                     <FileUp className="w-4 h-4" /> IBAN Exceli Yükle
@@ -10834,7 +10861,7 @@ export default function App() {
                     <SortTh className="py-3 px-3" label="Vergi no" field="tax" sort={subIbanSort} onSort={setSubIbanSort} />
                     <SortTh className="py-3 px-3" label="Telefon" field="phone" sort={subIbanSort} onSort={setSubIbanSort} />
                     <SortTh className="py-3 px-3" label="IBAN" field="iban" sort={subIbanSort} onSort={setSubIbanSort} />
-                    {isAdmin && <th className="py-3 px-3 text-center">İşlem</th>}
+                    {canEditMod('sub_ibans') && <th className="py-3 px-3 text-center">İşlem</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -10859,7 +10886,7 @@ export default function App() {
                       <td className="py-3 px-3 font-mono text-slate-600">{s.tax_no || s.tax_number || '—'}</td>
                       <td className="py-3 px-3 text-slate-600">{s.phone || '—'}</td>
                       <td className="py-3 px-3 font-mono font-medium text-blue-700">{s.iban || 'IBAN eksik'}</td>
-                      {isAdmin && (
+                      {canEditMod('sub_ibans') && (
                         <td className="py-3 px-3 text-center space-x-2 whitespace-nowrap">
                           {s.is_active !== false && (
                           <button
@@ -10914,7 +10941,7 @@ export default function App() {
                 <p className="text-xs text-slate-500 mt-0.5">İşaretledikleriniz Excel’e yazılır; cariye henüz işlemez. Banka “transfer edildi” deyince sarı kutudaki <b>Ödendi işle</b> tek onaydır. Ödenen Excel tekrar yüklenmez.</p>
               </div>
 
-              {isAdmin ? (
+              {canEditMod('payments') ? (
                 <div className="flex flex-wrap items-center gap-2">
                 <button 
                   onClick={handleDownloadBankExcel}
@@ -10923,13 +10950,13 @@ export default function App() {
                 </button>
                 </div>
               ) : isReporter ? (
-                <span className="text-xs text-slate-500 font-semibold">Liste açık. Banka talimat Excel’i ve ödendi işlemi yalnızca yöneticide.</span>
+                <span className="text-xs text-slate-500 font-semibold">Liste açık. Banka talimat Excel’i ve ödendi işlemi bu hesapta kapalı.</span>
               ) : (
                 <span className="text-xs text-rose-600 font-bold">Bu menüde işlem yetkisi yok.</span>
               )}
             </div>
 
-            {isAdmin && (
+            {canEditMod('payments') && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-slate-500 font-semibold">Toplu uygula:</span>
               <button type="button" onClick={() => handleBulkBankPayMode('term1')} className="text-xs font-bold px-3 py-1.5 rounded-lg border bg-white text-slate-600 border-slate-200 hover:border-blue-300">Tümüne 1 nci</button>
@@ -10952,7 +10979,7 @@ export default function App() {
                           {formatDateTR(b.pay_date)} · {b.contractor_count || (Array.isArray(b.payload?.rows) ? b.payload.rows.length : 0)} kişi · {cleanNumber(b.total_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                         </div>
                       </div>
-                      {isAdmin && (
+                      {canEditMod('payments') && (
                         <div className="flex gap-2">
                           <button
                             type="button"
@@ -11129,7 +11156,7 @@ export default function App() {
               Sayfa tüm dönemle açılır: {personnelPeriodLabel}. Açık prim ödenmemiş prim tutarıdır. Güncel avans, cari kapanana kadar duran avanstır. Cari kalan tutardır. Taksitte kesilmiş aylar düşer, henüz gelmemiş taksitler kalır. Bir ay seçilince Dönem avansı o ayda alınan avansı ayrıca gösterir.
             </p>
           </div>
-          {isAdmin && (
+          {canEditMod('employees') && (
             <div className="flex items-center gap-2">
               <button
                 onClick={handleOpenBulkSalaryModal}
@@ -11380,7 +11407,7 @@ export default function App() {
                       >
                         <FileText className="w-4 h-4" />
                       </button>
-                      {isAdmin && (
+                      {canEditMod('employees') && (
                         <>
                       <button
                         type="button"
@@ -11446,7 +11473,7 @@ export default function App() {
                 <h3 className="font-bold text-lg text-slate-900">Kredi Kartları</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Gider kartla kapanırsa kasa düşmez. Kasa, kart ekstresi ödenince çıkar. Şahsi kartta şirket payını siz yazarsınız.</p>
               </div>
-              {isAdmin && (
+              {canEditMod('credit_cards') && (
                 <button 
                   onClick={() => {
                     setEditingCreditCardId(null);
@@ -11600,7 +11627,7 @@ export default function App() {
                               ) : null}
                             </td>
                             <td className="py-3 px-3 text-right relative">
-                    {isAdmin && (
+                    {canEditMod('credit_cards') && (
                             <>
                               <button
                                 type="button"
@@ -11670,7 +11697,7 @@ export default function App() {
             handovers={dbHalHandovers}
             plates={dbHalPlates}
             canEdit={canEditMod('hal_saha')}
-            canTakeToCash={isAdmin}
+            canTakeToCash={canEditMod('hal_saha') || canEditMod('collections')}
             formatDateTR={formatDateTR}
             cleanNumber={cleanNumber}
             onReload={loadPortalData}
@@ -11732,7 +11759,7 @@ export default function App() {
                     setIsVehicleModalOpen(true);
                   }}
             onEdit={openEditVehicleModal}
-            onUnlinkPlate={isAdmin ? async (invId, plate) => {
+            onUnlinkPlate={canEditMod('fleet') ? async (invId, plate) => {
               const inv = (dbInvoices || []).find((i: any) => String(i.id) === String(invId));
               if (!inv) return;
               const next = removeExpensePlateTag(inv.invoice_no, plate);
@@ -11916,7 +11943,7 @@ export default function App() {
                             <input
                               type="checkbox"
                               checked={item.included}
-                              disabled={!isAdmin}
+                              disabled={!canEditMod('profitability')}
                               onChange={e => saveMonthlyProfitInput(item.plate_number, 'included', e.target.checked)}
                               title="Bu ay kârlılığa dahil et"
                             />
@@ -11937,7 +11964,7 @@ export default function App() {
                             ) : (
                             <PortalInput
                               type="text"
-                              disabled={!isAdmin}
+                              disabled={!canEditMod('profitability')}
                               value={fmtInput(item.invoice_rev)}
                               onBlur={e => saveMonthlyProfitInput(item.plate_number, 'invoice_rev', e.target.value)}
                               className="w-28 px-2 py-1 border border-slate-200 rounded text-right font-bold bg-white"
@@ -11957,7 +11984,7 @@ export default function App() {
                             ) : (
                             <PortalInput
                               type="text"
-                              disabled={!isAdmin}
+                              disabled={!canEditMod('profitability')}
                               value={fmtInput(item.fuel)}
                               onBlur={e => saveMonthlyProfitInput(item.plate_number, 'fuel', e.target.value)}
                               className="w-24 px-2 py-1 border border-slate-200 rounded text-right bg-white"
@@ -11967,7 +11994,7 @@ export default function App() {
                         <td className="py-3 px-3 text-right">
                             <PortalInput
                               type="text"
-                              disabled={!isAdmin}
+                              disabled={!canEditMod('profitability')}
                               value={fmtInput(item.hgs)}
                               onBlur={e => saveMonthlyProfitInput(item.plate_number, 'hgs', e.target.value)}
                               className="w-24 px-2 py-1 border border-slate-200 rounded text-right bg-white"
@@ -12424,7 +12451,7 @@ export default function App() {
                   })()}
                 </p>
               </div>
-              {isAdmin && (
+              {canEditMod('collections') && (
                 <button 
                   onClick={() => {
                     setNewReceiptFormData({
@@ -12453,7 +12480,7 @@ export default function App() {
                     <SortTh className="py-3 px-4" label="Tahsilat Tarihi" field="date" sort={collectionSort} onSort={setCollectionSort} firstDir="desc" />
                     <th className="py-3 px-4">Durum</th>
                     <SortTh className="py-3 px-4" label="Tahsil Edilen Tutar" field="amount" sort={collectionSort} onSort={setCollectionSort} align="right" firstDir="desc" />
-                    {isAdmin && <th className="py-3 px-4 text-center">İşlem</th>}
+                    {canEditMod('collections') && <th className="py-3 px-4 text-center">İşlem</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -12492,7 +12519,7 @@ export default function App() {
                     <tr key={String(item.id)} className="hover:bg-slate-50 transition">
                       <td className="py-3 px-4 font-mono font-medium text-slate-800">{item.invoice_no}</td>
                       <td className="py-3 px-4 text-slate-600">
-                        {isAdmin && !lockedBank && !lockedHal ? (
+                        {canEditMod('collections') && !lockedBank && !lockedHal ? (
                           <input
                             type="date"
                             defaultValue={sanitizeDate(item.issue_date)}
@@ -12513,7 +12540,7 @@ export default function App() {
                       <td className="py-3 px-4 text-right font-bold text-emerald-600 text-sm">
                         +{cleanNumber(item.total_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                       </td>
-                      {isAdmin && (
+                      {canEditMod('collections') && (
                         <td className="py-3 px-4 text-center">
                           {lockedBank || lockedHal ? (
                             <span className="text-[10px] text-slate-400">Kilitli</span>
@@ -12544,7 +12571,7 @@ export default function App() {
                 <h3 className="font-bold text-lg text-slate-900">Genel Giderler & Tedarikçi Borçları</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Aşağıda ödenecekler. Bu ayın planlı taksidi de orada. Sonraki aylar üstte, kapalı.</p>
               </div>
-              {isAdmin && (
+              {canEditMod('general_expenses') && (
                 <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -12615,7 +12642,7 @@ export default function App() {
                       <p className="text-sm font-bold text-slate-800 tabular-nums">{(row.plan.active === false ? 0 : row.future).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</p>
                     </div>
                   </div>
-                  {isAdmin && (
+                  {canEditMod('general_expenses') && (
                     <div className="flex flex-wrap items-center gap-2">
                       <button type="button" onClick={() => openPaymentPlanEditor(row.plan)} className="text-[11px] font-bold text-blue-700 px-2 py-1 rounded border border-blue-200 hover:bg-blue-50">Düzenle</button>
                       {row.plan.active !== false && (
@@ -12726,13 +12753,13 @@ export default function App() {
                     >
                       Tutar {expenseSortField === 'total_amount' ? (expenseSortOrder === 'asc' ? '↑' : '↓') : '↕'}
                     </th>
-                    {isAdmin && <th className="py-3 px-4 text-center">İşlem</th>}
+                    {canEditMod('general_expenses') && <th className="py-3 px-4 text-center">İşlem</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {visibleGeneralExpenses.length === 0 && (
                     <tr>
-                      <td colSpan={isAdmin ? 6 : 5} className="py-8 px-4 text-center text-slate-400">
+                      <td colSpan={canEditMod('general_expenses') ? 6 : 5} className="py-8 px-4 text-center text-slate-400">
                         {expenseStatusFilter === 'unpaid' ? 'Ödenecek gider yok.' : 'Kayıt yok.'}
                       </td>
                     </tr>
@@ -12750,7 +12777,7 @@ export default function App() {
                       <td className={`py-3 px-4 text-right font-bold text-sm ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
                         {cleanNumber(item.total_amount).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                       </td>
-                      {isAdmin && (
+                      {canEditMod('general_expenses') && (
                         <td className="py-3 px-4 text-center space-x-2">
                           {item.status !== 'paid' && !item.fromPlan && (
                             <button
@@ -14324,6 +14351,10 @@ export default function App() {
             <form onSubmit={async e => {
               e.preventDefault();
               const amt = cleanNumber(newSaleFormData.amount);
+              if (!canEditMod('sales_customers')) {
+                alert('Bu menüde işlem yetkisi yok.');
+                return;
+              }
               if (!newSaleFormData.invoiceNo || amt <= 0) return;
               if (editingSaleId) {
                 const sale = (dbInvoices || []).find((i: any) => String(i.id) === String(editingSaleId));
@@ -14905,6 +14936,10 @@ export default function App() {
             </div>
             <form onSubmit={async e => {
               e.preventDefault();
+              if (!canEditMod('credit_cards')) {
+                alert('Bu menüde işlem yetkisi yok.');
+                return;
+              }
               if (!creditCardFormData.cardName || !creditCardFormData.dueDate) return;
               try {
                 const payload: any = {
@@ -15566,7 +15601,7 @@ export default function App() {
                   Lojistik belgeye kayıtlı plakalar. Kira veya yalnız devlet ödemesi. 0 bedel yine yenilemeye girer. Kasa ve cariye yazılmaz. Yenilemeye 30 ve 15 gün kala kırmızı uyarı.
                 </p>
               </div>
-              {isAdmin && (
+              {canEditMod('plate_rentals') && (
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="cursor-pointer bg-slate-800 hover:bg-slate-900 text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm">
                     <FileUp className="w-4 h-4" /> Excel yükle
@@ -15628,13 +15663,13 @@ export default function App() {
                     <SortTh className="py-3 px-3" label="Tahsilat" field="collection" sort={plateRentalSort} onSort={setPlateRentalSort} />
                     <SortTh className="py-3 px-3" label="Not" field="note" sort={plateRentalSort} onSort={setPlateRentalSort} />
                     <SortTh className="py-3 px-3" label="Tutar" field="amount" sort={plateRentalSort} onSort={setPlateRentalSort} align="right" firstDir="desc" />
-                    {isAdmin && <th className="py-3 px-3 text-center">İşlem</th>}
+                    {canEditMod('plate_rentals') && <th className="py-3 px-3 text-center">İşlem</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {plateRentalRows.length === 0 && (
                     <tr>
-                      <td colSpan={isAdmin ? 8 : 7} className="py-8 text-center text-slate-400">
+                      <td colSpan={canEditMod('plate_rentals') ? 8 : 7} className="py-8 text-center text-slate-400">
                         Kayıt yok. SQL’de setup_plate_rentals.sql çalıştırıp Excel yükleyin veya yeni plaka ekleyin.
                       </td>
                     </tr>
@@ -15670,7 +15705,7 @@ export default function App() {
                         <td className="py-3 px-3 text-right font-bold">
                           {amt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                         </td>
-                        {isAdmin && (
+                        {canEditMod('plate_rentals') && (
                           <td className="py-3 px-3 text-center space-x-1">
                             <button
                               onClick={() => {
@@ -16036,7 +16071,7 @@ export default function App() {
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold text-slate-800 block">➕ Yeni Cari Hareket Ekle</span>
-              {isAdmin && (
+              {canEditMod('sub_accounts') && (
                 <button
                   type="button"
                   onClick={() => openContractorAdvance(selectedSubcontractorForDetail)}
