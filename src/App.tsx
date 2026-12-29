@@ -249,6 +249,153 @@ function uniquifyExpenseTitle(base: string, invoices: any[], issueDate: string, 
   return `${withAmt} (${n})`;
 }
 
+function isoDay(value: any): string {
+  const m = String(value || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+function personnelAdvanceInvoiceNo(
+  empName: string,
+  title: string,
+  date: string,
+  amount: number,
+  source: 'bank' | 'cash' | 'card',
+  n = 1
+) {
+  const name = String(empName || 'Personel').trim() || 'Personel';
+  const desc = String(title || '').trim();
+  const day = isoDay(date) || String(date || '').slice(0, 10);
+  const amt = Math.round((Number(amount) || 0) * 100) / 100;
+  const suffix = n > 1 ? ` · ${n}` : '';
+  const card = source === 'card' ? '[KK] ' : '';
+  const purse = source === 'bank' ? 'Banka' : 'Kasa';
+  return `${card}PERSONEL AVANS - ${name}${desc ? ' - ' + desc : ''} · ${day} · ${amt}${suffix} (${purse})`;
+}
+
+function isPersonnelAdvanceInvoice(inv: any) {
+  return String(inv?.category || '') === 'employee_advance_paid' || /PERSONEL AVANS/i.test(String(inv?.invoice_no || ''));
+}
+
+function personnelAdvanceInvoiceFits(inv: any, empName: string, amount: number, day: string) {
+  if (!isPersonnelAdvanceInvoice(inv)) return false;
+  const no = String(inv?.invoice_no || '').toLocaleLowerCase('tr-TR');
+  const name = String(empName || '').trim().toLocaleLowerCase('tr-TR');
+  if (name && !no.includes(name)) return false;
+  if (!amountsClose(parseLocaleNumber(inv?.total_amount), amount, 0.05)) return false;
+  const d = isoDay(inv?.issue_date) || isoDay(inv?.due_date);
+  return !day || !d || d === day;
+}
+
+function inferPersonnelAdvanceSource(empName: string, invoices: any[]): 'bank' | 'cash' {
+  const name = String(empName || '').trim().toLocaleLowerCase('tr-TR');
+  const rows = (invoices || [])
+    .filter(inv => isPersonnelAdvanceInvoice(inv) && (!name || String(inv?.invoice_no || '').toLocaleLowerCase('tr-TR').includes(name)))
+    .slice()
+    .sort((a, b) => String(b?.created_at || '').localeCompare(String(a?.created_at || '')));
+  for (const inv of rows) {
+    const no = String(inv?.invoice_no || '');
+    const src = String(inv?.paid_source || '');
+    if (src === 'card' || /\[KK\]/i.test(no)) continue;
+    if (src === 'cash' || /\(\s*Kasa\s*\)/i.test(no)) return 'cash';
+    if (src === 'bank' || /\(\s*Banka\s*\)/i.test(no)) return 'bank';
+  }
+  return 'bank';
+}
+
+function matchPersonnelAdvanceInvoices(employees: any[], transactions: any[], invoices: any[]) {
+  const empNameById = new Map<string, string>();
+  (employees || []).forEach((emp: any) => {
+    empNameById.set(String(emp.id), String(emp.full_name || '').trim());
+  });
+  const advances = (transactions || [])
+    .filter((tx: any) => tx && (tx.type === 'advance' || tx.type === 'installment_advance'))
+    .map((tx: any) => ({
+      tx,
+      empName: empNameById.get(String(tx.employee_id)) || '',
+      amount: parseLocaleNumber(tx.total_amount),
+      day: isoDay(tx.transaction_date) || isoDay(tx.created_at),
+      at: Date.parse(String(tx.created_at || '')) || 0
+    }))
+    .filter(row => row.amount > 0.009)
+    .sort((a, b) => a.day.localeCompare(b.day) || a.at - b.at);
+  const pool = (invoices || []).filter(isPersonnelAdvanceInvoice);
+  const used = new Set<string>();
+  const matched = new Map<string, any>();
+  advances.forEach(row => {
+    const hits = pool
+      .filter(inv => !used.has(String(inv.id)) && personnelAdvanceInvoiceFits(inv, row.empName, row.amount, row.day))
+      .sort((a, b) => {
+        const da = Math.abs((Date.parse(String(a?.created_at || '')) || 0) - row.at);
+        const db = Math.abs((Date.parse(String(b?.created_at || '')) || 0) - row.at);
+        return da - db;
+      });
+    const hit = hits[0];
+    if (!hit?.id) return;
+    used.add(String(hit.id));
+    matched.set(String(row.tx.id), hit);
+  });
+  return { advances, matched };
+}
+
+async function insertPersonnelAdvanceInvoice(row: any) {
+  let inv = await supabase.from('invoices').insert([row]).select('id').maybeSingle();
+  if (inv.error && /paid_source/i.test(inv.error.message || '')) {
+    const { paid_source: _source, ...fallback } = row;
+    inv = await supabase.from('invoices').insert([fallback]).select('id').maybeSingle();
+  }
+  return inv;
+}
+
+async function insertUniquePersonnelAdvanceInvoice(
+  empName: string,
+  title: string,
+  date: string,
+  amount: number,
+  source: 'bank' | 'cash' | 'card'
+) {
+  let lastError: { message?: string } | null = { message: 'Personel avans kasa satırı yazılamadı.' };
+  for (let n = 1; n <= 20; n++) {
+    const row: any = {
+      invoice_no: personnelAdvanceInvoiceNo(empName, title, date, amount, source, n),
+      direction: 'incoming',
+      category: 'employee_advance_paid',
+      total_amount: amount,
+      issue_date: date,
+      due_date: date,
+      status: 'paid',
+      paid_source: source === 'card' ? 'card' : (source === 'bank' ? 'bank' : 'cash')
+    };
+    const inv = await insertPersonnelAdvanceInvoice(row);
+    if (!inv.error) return { data: inv.data, error: null as { message?: string } | null, row };
+    lastError = inv.error;
+    if (!/unique_invoice_no|duplicate key/i.test(inv.error.message || '')) break;
+  }
+  return { data: null, error: lastError, row: null };
+}
+
+async function backfillMissingEmployeeAdvanceCash(employees: any[], transactions: any[], invoices: any[]) {
+  const { advances, matched } = matchPersonnelAdvanceInvoices(employees, transactions, invoices);
+  const added: any[] = [];
+  const liveInvoices = [...(invoices || [])];
+  for (const row of advances) {
+    if (!row.day || row.day < CASH_BOOK_START) continue;
+    if (matched.has(String(row.tx.id))) continue;
+    if (!row.empName) continue;
+    const source = inferPersonnelAdvanceSource(row.empName, liveInvoices);
+    const title = String(row.tx.title || 'Personel avansı').trim() || 'Personel avansı';
+    const ins = await insertUniquePersonnelAdvanceInvoice(row.empName, title, row.day, row.amount, source);
+    if (ins.error || !ins.row) {
+      console.error('personel avans kasa tamamlanamadı', row.empName, ins.error);
+      continue;
+    }
+    const saved = { ...ins.row, id: ins.data?.id };
+    added.push(saved);
+    liveInvoices.unshift(saved);
+    matched.set(String(row.tx.id), saved);
+  }
+  return added;
+}
+
 function cleanPlateKey(p: string) {
   return String(p || '').replace(/\s+/g, '').toUpperCase();
 }
@@ -2419,6 +2566,7 @@ export default function App() {
   const [rentalFuelMissingOnly, setRentalFuelMissingOnly] = useState(false);
   const rentalSyncingRef = useRef(false);
   const portalLoadGen = useRef(0);
+  const empAdvanceCashRepairRef = useRef(false);
   const loadOpsRef = useRef<null | (() => Promise<void>)>(null);
   const [opsReady, setOpsReady] = useState(false);
   const [portalEpoch, setPortalEpoch] = useState(0);
@@ -2661,7 +2809,27 @@ export default function App() {
       setDbPaymentBatches(batchData);
       setDbAdvanceInstallments(instData);
       setDbVehicles(vData);
-      setDbInvoices(invData);
+      let invoicesForState = invData;
+      if (
+        canEditMod('employees') &&
+        finance &&
+        !loadFails.includes('invoices') &&
+        !loadFails.includes('employees') &&
+        !loadFails.includes('employee_transactions') &&
+        !empAdvanceCashRepairRef.current
+      ) {
+        empAdvanceCashRepairRef.current = true;
+        try {
+          const added = await backfillMissingEmployeeAdvanceCash(empData, empTxData, invData);
+          if (added.length) invoicesForState = await load('invoices', { column: 'created_at', ascending: false });
+        } catch (repairErr) {
+          console.error('personel avans kasa', repairErr);
+        } finally {
+          empAdvanceCashRepairRef.current = false;
+        }
+      }
+      if (gen !== portalLoadGen.current) return;
+      setDbInvoices(invoicesForState);
       setDbEmployees(empData);
       setDbAdvances(advData);
       setDbCreditCards(ccData);
@@ -8506,36 +8674,34 @@ export default function App() {
     };
 
     try {
-      let { error } = await supabase.from('employee_transactions').insert([row]);
-      if (error && /transaction_date|could not find/i.test(error.message || '')) {
+      let ins = await supabase.from('employee_transactions').insert([row]).select('id').maybeSingle();
+      if (ins.error && /transaction_date|could not find/i.test(ins.error.message || '')) {
         const slim = { ...row };
         delete slim.transaction_date;
-        const retry = await supabase.from('employee_transactions').insert([slim]);
-        error = retry.error;
+        ins = await supabase.from('employee_transactions').insert([slim]).select('id').maybeSingle();
       }
-      if (error) throw error;
+      if (ins.error) throw ins.error;
+      let txId = ins.data?.id;
+      if (!txId) {
+        const found = await supabase
+          .from('employee_transactions')
+          .select('id')
+          .eq('employee_id', empId)
+          .eq('title', title.trim())
+          .eq('total_amount', totalAmount)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        txId = found.data?.id;
+      }
       if (type === 'advance' || type === 'installment_advance') {
         const emp = (dbEmployees || []).find((e: any) => String(e.id) === String(empId));
         const empName = emp?.full_name || 'Personel';
-        const byCard = paidSource === 'card';
-        const fromBank = !byCard && paidSource === 'bank';
-        const invRow: any = {
-          invoice_no: `${byCard ? '[KK] ' : ''}PERSONEL AVANS - ${empName}${title.trim() ? ' - ' + title.trim() : ''} (${fromBank ? 'Banka' : 'Kasa'})`,
-          direction: 'incoming',
-          category: 'employee_advance_paid',
-          total_amount: totalAmount,
-          issue_date: finalDate,
-          due_date: finalDate,
-          status: 'paid',
-          paid_source: byCard ? 'card' : (fromBank ? 'bank' : 'cash')
-        };
-        let inv = await supabase.from('invoices').insert([invRow]);
-        if (inv.error && /paid_source/i.test(inv.error.message || '')) {
-          const { paid_source, ...fallback } = invRow;
-          inv = await supabase.from('invoices').insert([fallback]);
-        }
+        const source: 'bank' | 'cash' | 'card' = paidSource === 'card' ? 'card' : (paidSource === 'bank' ? 'bank' : 'cash');
+        const inv = await insertUniquePersonnelAdvanceInvoice(empName, title.trim(), finalDate, totalAmount, source);
         if (inv.error) {
-          alert('Avans personel defterine yazıldı ama kasa çıkışı oluşmadı: ' + inv.error.message);
+          if (txId) await supabase.from('employee_transactions').delete().eq('id', txId);
+          throw new Error('Kasa çıkışı yazılamadı, avans kaydı geri alındı: ' + (inv.error.message || ''));
         }
       }
       setNewEmpTx({ ...emptyEmpTx, date: finalDate });
@@ -8563,22 +8729,8 @@ export default function App() {
     try {
       let cashMiss = false;
       if (isAdvance) {
-        const emp = (dbEmployees || []).find((e: any) => String(e.id) === String(tx.employee_id));
-        const empName = String(emp?.full_name || '').trim().toLocaleLowerCase('tr-TR');
-        const title = String(tx.title || '').trim();
-        const amt = cleanNumber(tx.total_amount);
-        const day = sanitizeDate(tx.transaction_date || tx.created_at);
-        const hit = (dbInvoices || []).find((inv: any) => {
-          if (String(inv.category || '') !== 'employee_advance_paid') return false;
-          const no = String(inv.invoice_no || '');
-          if (!/PERSONEL AVANS/i.test(no)) return false;
-          const low = no.toLocaleLowerCase('tr-TR');
-          if (empName && !low.includes(empName)) return false;
-          if (title && !no.includes(title)) return false;
-          if (!amountsClose(cleanNumber(inv.total_amount), amt, 0.05)) return false;
-          const d = sanitizeDate(inv.issue_date);
-          return !day || !d || d === day;
-        });
+        const { matched } = matchPersonnelAdvanceInvoices(dbEmployees, dbEmployeeTransactions, dbInvoices);
+        const hit = matched.get(String(tx.id));
         if (!hit?.id) cashMiss = true;
         else {
           const { error: invErr } = await supabase.from('invoices').delete().eq('id', hit.id);
