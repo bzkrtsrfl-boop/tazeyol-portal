@@ -620,16 +620,26 @@ export default function SpecialPlateReportPage({
       {viewingLocked && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 flex flex-wrap items-center justify-between gap-2">
           <span>Bu rapor kilitli. Gelir, gider, kalan ve masraf satırları kayıt anındaki rakamlardır.</span>
-          {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && (
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void unlockReport()}
+                className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold disabled:opacity-60"
+              >
+                Kilidi aç
+              </button>
+            )}
             <button
               type="button"
-              disabled={lockBusy}
-              onClick={() => void unlockReport()}
-              className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold disabled:opacity-60"
+              disabled={pdfBusy}
+              onClick={() => void exportPdf()}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold disabled:opacity-60"
             >
-              Kilidi aç
+              {pdfBusy ? 'PDF hazırlanıyor…' : 'PDF’e aktar'}
             </button>
-          )}
+          </div>
         </div>
       )}
 
