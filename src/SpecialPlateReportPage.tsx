@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, FileSpreadsheet, FileText } from 'lucide-react';
+import { Calendar, FileSpreadsheet, FileText, Lock, Unlock } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { formatMoneyAmountTR, moneyInputValue, roundMoney } from './money';
@@ -13,20 +13,30 @@ import {
   addSpecialPlate,
   buildSpecialPlateDraft,
   expenseMonthAfter,
+  findSpecialPlateReport,
   fixedCostsForPlate,
+  freezeSpecialPlateReport,
+  invoiceLockConflict,
   invoicesForReportMasraf,
+  leftoverInvoiceIdsForReport,
   loadSpecialPlateSettings,
+  lockedUsedInvoiceIds,
   masrafCategoryLabel,
   monthOverrideKey,
   rentalSnapForPlateMonth,
   removeFixedCost,
   removeRentPeriod,
   rentPeriodForMonth,
+  reportsForPlate,
   saveSpecialPlateSettings,
   setMonthOverride,
+  SPECIAL_PLATE_REPORTS_MISSING,
   specialPlatePdfFileName,
   specialPlatePdfMarkup,
   type SpecialPlateDraft,
+  type SpecialPlateFrozenReport,
+  type SpecialPlateReportRow,
+  type SpecialPlateSavedLine,
   type SpecialPlateSettings
 } from './specialPlateReport';
 import PortalInput from './PortalInput';
@@ -46,6 +56,16 @@ type Props = {
   namesMatch: (a: string, b: string) => boolean;
   driverPayForMonth: (emp: any, ym: string) => { base: number; bonus: number };
   employmentFactor: (hire: any, ym: string) => number;
+  savedReports: SpecialPlateReportRow[];
+  reportsTableMissing: boolean;
+  reportsReady: boolean;
+  onLockReport: (payload: {
+    plate: string;
+    yearMonth: string;
+    kalan: number;
+    report: SpecialPlateFrozenReport;
+  }) => Promise<void>;
+  onUnlockReport: (id: string) => Promise<void>;
 };
 
 function money(n: number) {
@@ -114,7 +134,12 @@ export default function SpecialPlateReportPage({
   formatDateTR,
   namesMatch,
   driverPayForMonth,
-  employmentFactor
+  employmentFactor,
+  savedReports,
+  reportsTableMissing,
+  reportsReady,
+  onLockReport,
+  onUnlockReport
 }: Props) {
   const [settings, setSettings] = useState<SpecialPlateSettings>(() => loadSpecialPlateSettings());
   const [ym, setYm] = useState(currentYm);
@@ -132,9 +157,11 @@ export default function SpecialPlateReportPage({
   const [lineAmt, setLineAmt] = useState<Record<string, string>>({});
   const [dropped, setDropped] = useState<string[]>([]);
   const [shown, setShown] = useState<SpecialPlateDraft | null>(null);
-  const [shownLines, setShownLines] = useState<{ date: string; sortDate: string; kind: string; title: string; amount: number }[]>([]);
+  const [shownLines, setShownLines] = useState<SpecialPlateSavedLine[]>([]);
   const [masrafSort, setMasrafSort] = useState<ColumnSort>({ field: 'date', dir: 'desc' });
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const overrideRef = useRef<any>(null);
   const [newPlate, setNewPlate] = useState('');
   const [periodFrom, setPeriodFrom] = useState('');
@@ -155,9 +182,33 @@ export default function SpecialPlateReportPage({
   const period = useMemo(() => rentPeriodForMonth(settings, plate, ym), [settings, plate, ym]);
   const fixed = useMemo(() => fixedCostsForPlate(settings, plate), [settings, plate]);
   const expenseYm = expenseMonthAfter(ym);
-  const expenses = useMemo(
-    () => invoicesForReportMasraf(invoices, plate, ym, cleanNumber, [...(vehicles || []), ...(fleetVehicles || [])]),
-    [invoices, plate, ym, cleanNumber, vehicles, fleetVehicles]
+  const savedRow = useMemo(
+    () => findSpecialPlateReport(savedReports, plate, ym),
+    [savedReports, plate, ym]
+  );
+  const viewingLocked = !!(historyOpen && savedRow?.locked);
+  const usedInvoiceIds = useMemo(
+    () => lockedUsedInvoiceIds(savedReports, { plate, yearMonth: ym }),
+    [savedReports, plate, ym]
+  );
+  const liveExpenses = useMemo(
+    () => invoicesForReportMasraf(
+      invoices,
+      plate,
+      ym,
+      cleanNumber,
+      [...(vehicles || []), ...(fleetVehicles || [])],
+      usedInvoiceIds
+    ),
+    [invoices, plate, ym, cleanNumber, vehicles, fleetVehicles, usedInvoiceIds]
+  );
+  const expenses = viewingLocked && savedRow
+    ? (savedRow.report.expenseLines || [])
+    : liveExpenses;
+  const plateReports = useMemo(() => reportsForPlate(savedReports, plate), [savedReports, plate]);
+  const leftoverIds = useMemo(
+    () => new Set(leftoverInvoiceIdsForReport(invoices, plate, ym, usedInvoiceIds)),
+    [invoices, plate, ym, usedInvoiceIds]
   );
 
   const driverCost: DriverCost = useMemo(() => {
@@ -182,8 +233,31 @@ export default function SpecialPlateReportPage({
   }, [vehicles, fleetVehicles, employees, plate, ym, namesMatch, driverPayForMonth, employmentFactor, defaultSgk, cleanNumber]);
 
   useEffect(() => {
+    const row = findSpecialPlateReport(savedReports, plate, ym);
+    if (row?.locked) {
+      setHistoryOpen(true);
+      setShown(row.report.draft);
+      setShownLines(row.report.lines || []);
+      const ov = row.report.override || {};
+      const d = row.report.draft;
+      setRentText(moneyInputValue(ov.rent != null ? ov.rent : d.rent));
+      setFuelUnitText(moneyInputValue(ov.fuelUnit != null ? ov.fuelUnit : d.fuelUnit));
+      setFuelRateText((ov.fuelRate != null ? ov.fuelRate : d.fuelRate) === 0 ? '' : String(ov.fuelRate != null ? ov.fuelRate : d.fuelRate));
+      setMazotText(moneyInputValue(ov.mazot != null ? ov.mazot : d.mazot));
+      setHgsText(moneyInputValue(ov.hgs != null ? ov.hgs : d.hgs));
+      setFiloText(moneyInputValue(ov.extraWork != null ? ov.extraWork : d.filoKira));
+      setVisitText(moneyInputValue(ov.visit != null ? ov.visit : d.visit));
+      setMaasText(moneyInputValue(ov.maas != null ? ov.maas : d.maas));
+      setPrimText(moneyInputValue(ov.bonus != null ? ov.bonus : d.prim));
+      setSskText(moneyInputValue(ov.ssk != null ? ov.ssk : d.ssk));
+      setDropped(ov.droppedExpenseIds || []);
+      return;
+    }
+    setHistoryOpen(false);
     const stored = loadSpecialPlateSettings();
-    const ov = stored.monthOverrides[monthOverrideKey(plate, ym)] || {};
+    const ov = (row?.report.override && Object.keys(row.report.override).length)
+      ? row.report.override
+      : (stored.monthOverrides[monthOverrideKey(plate, ym)] || {});
     const periodRow = rentPeriodForMonth(stored, plate, ym);
     const rent = ov.rent != null ? ov.rent : (periodRow?.amount ?? snap.rentSystem);
     const unit = ov.fuelUnit != null ? ov.fuelUnit : snap.fuelUnit;
@@ -199,20 +273,30 @@ export default function SpecialPlateReportPage({
     setPrimText(moneyInputValue(ov.bonus != null ? ov.bonus : driverCost.bonus));
     setSskText(moneyInputValue(ov.ssk != null ? ov.ssk : driverCost.sgk));
     setDropped(ov.droppedExpenseIds || []);
-    setShown(null);
-    setShownLines([]);
-  }, [plate, ym, snap.found, snap.km, snap.rentSystem, snap.fuelUnit, snap.fuelCharge, snap.hgs, snap.extraWork, snap.visit, driverCost.base, driverCost.bonus, driverCost.sgk]);
+    if (row && !row.locked) {
+      setShown(row.report.draft);
+      setShownLines(row.report.lines || []);
+    } else {
+      setShown(null);
+      setShownLines([]);
+    }
+  }, [plate, ym, snap.found, snap.km, snap.rentSystem, snap.fuelUnit, snap.fuelCharge, snap.hgs, snap.extraWork, snap.visit, driverCost.base, driverCost.bonus, driverCost.sgk, savedReports]);
 
   const expenseSig = expenses.map(e => `${e.id}:${e.amount}`).join('|');
   useEffect(() => {
-    const ov = loadSpecialPlateSettings().monthOverrides[monthOverrideKey(plate, ym)] || {};
+    const row = findSpecialPlateReport(savedReports, plate, ym);
+    const ov = row?.locked
+      ? (row.report.override || {})
+      : ((row?.report.override && Object.keys(row.report.override).length)
+        ? row.report.override
+        : (loadSpecialPlateSettings().monthOverrides[monthOverrideKey(plate, ym)] || {}));
     const next: Record<string, string> = {};
     expenses.forEach((e) => {
       const amt = ov.expenseAmounts && ov.expenseAmounts[e.id] != null ? ov.expenseAmounts[e.id] : e.amount;
       next[e.id] = moneyInputValue(amt);
     });
     setLineAmt(next);
-  }, [plate, ym, expenseSig]);
+  }, [plate, ym, expenseSig, savedReports]);
 
   const expenseAmounts: Record<string, number> = {};
   expenses.forEach((e) => {
@@ -262,16 +346,17 @@ export default function SpecialPlateReportPage({
       expenses,
       fixedCosts: fixed
     });
-    const lines = expenses
+    const lines: SpecialPlateSavedLine[] = expenses
       .filter(e => !(ov.droppedExpenseIds || []).includes(e.id))
       .map(e => ({
+        id: e.id,
         date: formatDateTR(e.date),
         sortDate: e.sortKey || e.date,
         kind: masrafCategoryLabel(e.category),
-        title: e.title,
+        title: e.leftover || leftoverIds.has(e.id) ? `${e.title} · açıkta kalan` : e.title,
         amount: ov.expenseAmounts && ov.expenseAmounts[e.id] != null ? ov.expenseAmounts[e.id] : e.amount
       }));
-    fixed.forEach(c => lines.push({ date: yearMonthTrLabel(ym), sortDate: ym, kind: 'Elle ek', title: c.label, amount: c.amount }));
+    fixed.forEach(c => lines.push({ id: c.id, date: yearMonthTrLabel(ym), sortDate: ym, kind: 'Elle ek', title: c.label, amount: c.amount }));
     if (canEdit) {
       const next = setMonthOverride(settings, plate, ym, ov);
       saveSpecialPlateSettings(next);
@@ -282,69 +367,155 @@ export default function SpecialPlateReportPage({
   };
 
   const buildReport = () => {
+    if (viewingLocked) return;
     requestAnimationFrame(() => captureReport(overrideRef.current || override));
   };
 
-  const view = draft;
+  const lockReport = async () => {
+    if (!canEdit || viewingLocked || reportsTableMissing) return;
+    const ov = overrideRef.current || override;
+    captureReport(ov);
+    const nextDraft = buildSpecialPlateDraft({
+      snap,
+      periodRent: period?.amount ?? null,
+      override: ov,
+      maas: driverCost.base,
+      prim: driverCost.bonus,
+      ssk: driverCost.sgk,
+      expenses,
+      fixedCosts: fixed
+    });
+    const lines: SpecialPlateSavedLine[] = expenses
+      .filter(e => !(ov.droppedExpenseIds || []).includes(e.id))
+      .map(e => ({
+        id: e.id,
+        date: formatDateTR(e.date),
+        sortDate: e.sortKey || e.date,
+        kind: masrafCategoryLabel(e.category),
+        title: e.leftover || leftoverIds.has(e.id) ? `${e.title} · açıkta kalan` : e.title,
+        amount: ov.expenseAmounts && ov.expenseAmounts[e.id] != null ? ov.expenseAmounts[e.id] : e.amount
+      }));
+    fixed.forEach(c => lines.push({ id: c.id, date: yearMonthTrLabel(ym), sortDate: ym, kind: 'Elle ek', title: c.label, amount: c.amount }));
+    const frozen = freezeSpecialPlateReport({
+      plate,
+      yearMonth: ym,
+      driver: driverCost.name,
+      draft: nextDraft,
+      override: ov,
+      expenses,
+      dropped: ov.droppedExpenseIds || [],
+      lines,
+      leftoverInvoiceIds: leftoverInvoiceIdsForReport(invoices, plate, ym, usedInvoiceIds)
+    });
+    const conflict = invoiceLockConflict(frozen.usedInvoiceIds, savedReports, plate, ym);
+    if (conflict) {
+      alert('Bu fatura başka bir kilitli raporda duruyor. Aynı fatura iki kilitli rapora yazılmaz.');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      await onLockReport({ plate, yearMonth: ym, kalan: nextDraft.kalan, report: frozen });
+      setHistoryOpen(true);
+      setShown(nextDraft);
+      setShownLines(lines);
+    } catch (err: any) {
+      alert(err?.message || 'Rapor kilitlenemedi.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const unlockReport = async () => {
+    if (!canEdit || !savedRow?.locked) return;
+    if (!window.confirm(`${plate} · ${yearMonthTrLabel(ym)}\nKilit açılacak. Düzeltip yeniden set edebilirsiniz.`)) return;
+    setLockBusy(true);
+    try {
+      await onUnlockReport(savedRow.id);
+      setHistoryOpen(false);
+    } catch (err: any) {
+      alert(err?.message || 'Kilit açılamadı.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const openSavedReport = (row: SpecialPlateReportRow) => {
+    setPlate(row.plate);
+    setYm(row.year_month);
+    setHistoryOpen(!!row.locked);
+    setShown(row.report.draft);
+    setShownLines(row.report.lines || []);
+  };
+
+  const view = viewingLocked && savedRow ? savedRow.report.draft : draft;
+  const displayDriver = viewingLocked && savedRow ? savedRow.report.driver : driverCost.name;
+  const formLocked = viewingLocked || !canEdit;
+
+  const exportPack = () => {
+    if (viewingLocked && savedRow) {
+      return { draft: savedRow.report.draft, lines: savedRow.report.lines || [], driver: savedRow.report.driver };
+    }
+    const pack = shown || draft;
+    const lines = shownLines.length ? shownLines : masrafLines.map(e => ({
+      id: e.id,
+      date: formatDateTR(e.date),
+      sortDate: e.sortKey || e.date,
+      kind: masrafCategoryLabel(e.category),
+      title: e.title,
+      amount: expenseAmounts[e.id] != null ? expenseAmounts[e.id] : e.amount
+    }));
+    return { draft: pack, lines, driver: driverCost.name };
+  };
 
   const exportExcel = () => {
+    const pack = exportPack();
+    const d = pack.draft;
     writeExcelAoa([
       ['Tazeyol ERP — Özel plaka rapor'],
       [plate, yearMonthTrLabel(ym)],
       [],
       ['GELİR'],
-      ['Filo Sefer', excelKeepNumber(view.filoKira)],
-      ['Yemek kira', excelKeepNumber(view.yemekKira)],
-      ['Yakıt KDV’siz yemek', excelKeepNumber(view.fuelIncome)],
-      ['Uğrama', excelKeepNumber(view.visit)],
-      ['Toplam KDV’siz', excelKeepNumber(view.gelirNet)],
-      ['KDV’li fatura', excelKeepNumber(view.gelirKdvli)],
+      ['Filo Sefer', excelKeepNumber(d.filoKira)],
+      ['Yemek kira', excelKeepNumber(d.yemekKira)],
+      ['Yakıt KDV’siz yemek', excelKeepNumber(d.fuelIncome)],
+      ['Uğrama', excelKeepNumber(d.visit)],
+      ['Toplam KDV’siz', excelKeepNumber(d.gelirNet)],
+      ['KDV’li fatura', excelKeepNumber(d.gelirKdvli)],
       [],
-      ['Mesafe yemek (km)', excelKeepNumber(view.km)],
-      ['Yakıt %', excelKeepNumber(view.fuelRate)],
-      ['Yakıt lt', excelKeepNumber(view.fuelLt)],
-      ['KDV’siz birim', excelKeepNumber(view.fuelUnit)],
-      ['KDV’li birim', excelKeepNumber(view.kdvFuelUnit)],
+      ['Mesafe yemek (km)', excelKeepNumber(d.km)],
+      ['Yakıt %', excelKeepNumber(d.fuelRate)],
+      ['Yakıt lt', excelKeepNumber(d.fuelLt)],
+      ['KDV’siz birim', excelKeepNumber(d.fuelUnit)],
+      ['KDV’li birim', excelKeepNumber(d.kdvFuelUnit)],
       [],
       ['GİDER'],
-      ['Maaş', excelKeepNumber(view.maas)],
-      ['Ek prim', excelKeepNumber(view.prim)],
-      ['SSK', excelKeepNumber(view.ssk)],
-      ['Mazot', excelKeepNumber(view.mazot)],
-      ['Araç masraf', excelKeepNumber(view.masraf)],
-      ['Sabit', excelKeepNumber(view.sabit)],
-      ['HGS', excelKeepNumber(draft.hgs)],
-      ['Filo işletme payı', excelKeepNumber(draft.isletmePayi)],
-      ['Toplam gider', excelKeepNumber(view.giderToplam)],
-      ['Kalan', excelKeepNumber(view.kalan)],
+      ['Maaş', excelKeepNumber(d.maas)],
+      ['Ek prim', excelKeepNumber(d.prim)],
+      ['SSK', excelKeepNumber(d.ssk)],
+      ['Mazot', excelKeepNumber(d.mazot)],
+      ['Araç masraf', excelKeepNumber(d.masraf)],
+      ['Sabit', excelKeepNumber(d.sabit)],
+      ['HGS', excelKeepNumber(d.hgs)],
+      ['Filo işletme payı', excelKeepNumber(d.isletmePayi)],
+      ['Toplam gider', excelKeepNumber(d.giderToplam)],
+      ['Kalan', excelKeepNumber(d.kalan)],
       [],
       ['Gider kalemleri'],
       ['Tarih', 'Tür', 'Açıklama', 'Tutar'],
-      ...(shownLines.length ? shownLines : masrafLines.map(e => ({
-        date: formatDateTR(e.date),
-        kind: masrafCategoryLabel(e.category),
-        title: e.title,
-        amount: expenseAmounts[e.id] != null ? expenseAmounts[e.id] : e.amount
-      }))).map(e => [e.date, e.kind, e.title, excelKeepNumber(e.amount)])
+      ...pack.lines.map(e => [e.date, e.kind, e.title, excelKeepNumber(e.amount)])
     ], `Ozel_Plaka_${rentalPlateKey(plate)}_${ym}.xlsx`, 'Karne');
   };
 
   const exportPdf = async () => {
-    const pack = draft;
-    const lines = shownLines.length ? shownLines : masrafLines.map(e => ({
-      date: formatDateTR(e.date),
-      kind: masrafCategoryLabel(e.category),
-      title: e.title,
-      amount: expenseAmounts[e.id] != null ? expenseAmounts[e.id] : e.amount
-    }));
+    const pack = exportPack();
     setPdfBusy(true);
     try {
       const blob = await htmlNodeToPdfBlob(specialPlatePdfMarkup({
         plate,
         monthLabel: yearMonthTrLabel(ym),
-        driver: driverCost.name,
-        draft: pack,
-        lines
+        driver: pack.driver,
+        draft: pack.draft,
+        lines: pack.lines
       }));
       downloadBlob(blob, specialPlatePdfFileName(plate, ym));
     } catch (err: any) {
@@ -366,12 +537,20 @@ export default function SpecialPlateReportPage({
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
+      {reportsTableMissing && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          {SPECIAL_PLATE_REPORTS_MISSING} Kilit ve geçmiş rapor bu dosya çalışmadan kaydedilmez.
+        </div>
+      )}
+      {!reportsReady && !reportsTableMissing && (
+        <p className="text-xs text-slate-400">Kayıtlı raporlar yükleniyor…</p>
+      )}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-5 border-b border-slate-100 gap-4">
         <div>
           <h3 className="font-bold text-lg text-slate-900">Özel plaka rapor</h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Kasa yok. Yakıt kesinti, HGS, şoför ve SSK kiralık/personel satırından; bakım–ceza–sigorta bir sonraki aydan.
-            Rapor öncesi tüm tutarlar düzeltilebilir. Saha bu sayfayı görmez.
+            Rapor öncesi tüm tutarlar düzeltilebilir. Set edilen rapor kilitlenir ve aynı rakamlarla açılır. Saha bu sayfayı görmez.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -390,6 +569,48 @@ export default function SpecialPlateReportPage({
         </div>
       </div>
 
+      <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+        <p className="text-xs font-bold uppercase text-slate-500">Kayıtlı raporlar · {plate}</p>
+        {plateReports.length === 0 && (
+          <p className="text-xs text-slate-400">Bu plaka için henüz set edilmiş rapor yok. Ayı kontrol edip Set et ve kilitle deyin.</p>
+        )}
+        <div className="divide-y divide-slate-100">
+          {plateReports.map((row) => (
+            <button
+              key={row.id || `${row.plate_key}-${row.year_month}`}
+              type="button"
+              onClick={() => openSavedReport(row)}
+              className={`w-full flex items-center justify-between gap-3 py-2 text-left text-xs ${
+                row.year_month === ym ? 'text-slate-900' : 'text-slate-600'
+              }`}
+            >
+              <span className="font-bold">{yearMonthTrLabel(row.year_month)}</span>
+              <span className="tabular-nums font-semibold">{money(row.kalan)} ₺</span>
+              <span className="inline-flex items-center gap-1 font-semibold">
+                {row.locked ? <Lock className="w-3.5 h-3.5 text-emerald-700" /> : <Unlock className="w-3.5 h-3.5 text-amber-700" />}
+                {row.locked ? 'Kilitli' : 'Açık'}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {viewingLocked && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+          <span>Bu rapor kilitli. Gelir, gider, kalan ve masraf satırları kayıt anındaki rakamlardır.</span>
+          {canEdit && (
+            <button
+              type="button"
+              disabled={lockBusy}
+              onClick={() => void unlockReport()}
+              className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold disabled:opacity-60"
+            >
+              Kilidi aç
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="rounded-xl border border-slate-200 p-4 space-y-3">
           <p className="text-xs font-bold uppercase text-slate-500">Kiralıktan gelen</p>
@@ -403,18 +624,19 @@ export default function SpecialPlateReportPage({
             <div className="bg-slate-50 rounded-lg p-2">Dönem kira <b className="block text-sm tabular-nums">{period ? `${money(period.amount)} ₺` : 'yok'}</b></div>
           </div>
           <p className="text-[11px] text-slate-400">
-            Şoför: {driverCost.name || 'künyede yok'} · maaş {money(driverCost.base)} ₺ · prim {money(driverCost.bonus)} ₺ · SSK {money(driverCost.sgk)} ₺
+            Şoför: {displayDriver || 'künyede yok'} · maaş {money(viewingLocked ? view.maas : driverCost.base)} ₺ · prim {money(viewingLocked ? view.prim : driverCost.bonus)} ₺ · SSK {money(viewingLocked ? view.ssk : driverCost.sgk)} ₺
           </p>
         </div>
 
         <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
-          <p className="text-xs font-bold uppercase text-amber-800">Rapor öncesi düzeltme</p>
+          <p className="text-xs font-bold uppercase text-amber-800">{viewingLocked ? 'Kilitli rapor tutarları' : 'Rapor öncesi düzeltme'}</p>
           <label className="block text-xs font-semibold text-slate-700">
             Yemek kira
             <PortalInput
               value={rentText}
               onChange={e => setRentText(e.target.value)}
               commit="live"
+              disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
             />
           </label>
@@ -425,6 +647,7 @@ export default function SpecialPlateReportPage({
                 value={fuelUnitText}
                 onChange={e => setFuelUnitText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -434,6 +657,7 @@ export default function SpecialPlateReportPage({
                 value={fuelRateText}
                 onChange={e => setFuelRateText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -450,6 +674,7 @@ export default function SpecialPlateReportPage({
                 value={mazotText}
                 onChange={e => setMazotText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -459,6 +684,7 @@ export default function SpecialPlateReportPage({
                 value={hgsText}
                 onChange={e => setHgsText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -468,6 +694,7 @@ export default function SpecialPlateReportPage({
                 value={filoText}
                 onChange={e => setFiloText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -477,6 +704,7 @@ export default function SpecialPlateReportPage({
                 value={visitText}
                 onChange={e => setVisitText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -486,6 +714,7 @@ export default function SpecialPlateReportPage({
                 value={maasText}
                 onChange={e => setMaasText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -495,6 +724,7 @@ export default function SpecialPlateReportPage({
                 value={primText}
                 onChange={e => setPrimText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
@@ -504,17 +734,30 @@ export default function SpecialPlateReportPage({
                 value={sskText}
                 onChange={e => setSskText(e.target.value)}
                 commit="live"
+                disabled={formLocked}
               className="mt-1 w-full px-3 py-2 border rounded-lg bg-white font-mono text-sm"
               />
             </label>
           </div>
-          <button
-            type="button"
-            onClick={buildReport}
-            className="w-full px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
-          >
-            {shown ? 'Raporu güncelle' : 'Raporu oluştur'}
-          </button>
+          {!viewingLocked && (
+            <button
+              type="button"
+              onClick={buildReport}
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
+            >
+              {shown ? 'Raporu güncelle' : 'Raporu oluştur'}
+            </button>
+          )}
+          {canEdit && !viewingLocked && (
+            <button
+              type="button"
+              disabled={lockBusy || reportsTableMissing}
+              onClick={() => void lockReport()}
+              className="w-full px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+            >
+              {lockBusy ? 'Kilitleniyor…' : 'Set et ve kilitle'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -524,6 +767,7 @@ export default function SpecialPlateReportPage({
         </p>
         <p className="text-[11px] text-slate-400">
           Gelir bu ayın kiralık satırı. Bakım, lastik ve ceza sonraki aydan, fatura tarihine göre. Ödenmiş kasko, trafik sigortası, MTV ve muayene rapor ayı veya sonraki aydaysa alt listede durur.
+          Önceki kilitli rapora girmemiş açıkta kalan faturalar da bu listeye eklenir.
         </p>
         {expenses.length === 0 && (
           <p className="text-xs text-slate-400">Bu ayda plakalı bakım/ceza/sigorta faturası yok.</p>
@@ -532,14 +776,20 @@ export default function SpecialPlateReportPage({
           <div key={e.id} className={`grid grid-cols-[7rem_7rem_1fr_8rem_auto] gap-2 items-center text-xs ${dropped.includes(e.id) ? 'opacity-40' : ''}`}>
             <span className="tabular-nums text-slate-500">{formatDateTR(e.date)}</span>
             <span className="text-slate-600">{masrafCategoryLabel(e.category)}</span>
-            <span className="truncate" title={e.title}>{e.title}</span>
+            <span className="truncate" title={e.title}>
+              {e.title}
+              {(e.leftover || leftoverIds.has(e.id)) ? <span className="ml-1 text-[10px] font-bold text-amber-700">açıkta kalan</span> : null}
+            </span>
             <PortalInput
               value={lineAmt[e.id] ?? moneyInputValue(e.amount)}
               onChange={ev => setLineAmt(prev => ({ ...prev, [e.id]: ev.target.value }))}
               commit="live"
               className="px-2 py-1 border rounded-lg bg-white font-mono"
-              disabled={dropped.includes(e.id)}
+              disabled={formLocked || dropped.includes(e.id)}
             />
+            {formLocked ? (
+              <span className="text-slate-400 whitespace-nowrap">{dropped.includes(e.id) ? 'Çıkarıldı' : ''}</span>
+            ) : (
             <button
               type="button"
               className="text-rose-600 font-semibold whitespace-nowrap"
@@ -547,11 +797,12 @@ export default function SpecialPlateReportPage({
             >
               {dropped.includes(e.id) ? 'Geri al' : 'Çıkar'}
             </button>
+            )}
           </div>
         ))}
       </div>
 
-      {canEdit && (
+      {canEdit && !viewingLocked && (
         <div className="grid lg:grid-cols-2 gap-4 text-xs">
           <div className="rounded-xl border border-slate-200 p-4 space-y-2">
             <p className="font-bold text-slate-700">6 aylık yemek kira</p>
@@ -625,7 +876,7 @@ export default function SpecialPlateReportPage({
         </div>
       )}
 
-      {shown && (
+      {(shown || viewingLocked) && (
         <div className="space-y-4">
           <div className="flex justify-between items-center gap-2 flex-wrap">
             <h4 className="font-black text-slate-900 font-mono text-lg">{plate} · {yearMonthTrLabel(ym)}</h4>
@@ -659,7 +910,7 @@ export default function SpecialPlateReportPage({
             <div className="rounded-xl border border-rose-200 overflow-hidden">
               <div className="bg-rose-600 text-white text-xs font-bold px-3 py-2">GİDER</div>
               <div className="p-3">
-                <Row label="Maaş" value={view.maas} hint={driverCost.name || undefined} />
+                <Row label="Maaş" value={view.maas} hint={displayDriver || undefined} />
                 <Row label="Ek prim" value={view.prim} />
                 <Row label="SSK" value={view.ssk} />
                 <Row label="Mazot" value={view.mazot} hint="Kiralık yakıt kesinti" />

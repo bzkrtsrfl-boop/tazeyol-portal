@@ -86,6 +86,7 @@ export type SpecialExpenseLine = {
   title: string;
   amount: number;
   kind: 'mazot' | 'hgs' | 'masraf';
+  leftover?: boolean;
 };
 
 function newId() {
@@ -333,50 +334,96 @@ export function kunyeMasrafForMonth(
   return lines;
 }
 
+function plateExpenseCandidate(inv: any, key: string) {
+  if (SKIP_EXPENSE.has(String(inv?.category || ''))) return false;
+  if (String(inv?.direction || '') === 'outgoing') return false;
+  const rawCat = String(inv?.category || '');
+  if (rawCat === 'general_fuel' || rawCat === 'fuel' || rawCat === 'hgs') return false;
+  return plateOnExpense(inv, key);
+}
+
+export function invoiceIdOf(inv: any, book = '') {
+  const fallbackBook = book || expenseBookDate(inv);
+  return String(inv?.id || `${inv?.invoice_no}-${fallbackBook}`);
+}
+
+export function isKunyeExpenseId(id: string) {
+  return String(id || '').startsWith('kunye-');
+}
+
+function expenseLineFromInvoice(
+  inv: any,
+  kind: string,
+  book: string,
+  veh: any,
+  cleanNumber: (v: any) => number
+): SpecialExpenseLine {
+  const fallback = String(inv.invoice_no || inv.description || 'Gider').trim();
+  return {
+    id: invoiceIdOf(inv, book),
+    date: book.slice(0, 10),
+    sortKey: bookDateSortKey(book.slice(0, 10), inv.created_at),
+    category: kind,
+    title: POLICY_KINDS.has(kind) ? policyLineTitle(kind, veh, fallback) : fallback,
+    amount: cleanNumber(inv.total_amount),
+    kind: 'masraf'
+  };
+}
+
+function invoiceFitsReportWindow(kind: string, ym: string, reportMonth: string, expenseYm: string, inv: any) {
+  const months = new Set([reportMonth, expenseYm].filter(Boolean));
+  if (!months.has(ym)) return false;
+  if (POLICY_KINDS.has(kind)) return isPaidExpense(inv);
+  return ym === expenseYm;
+}
+
+/** Pencere dışında kalan, henüz kilitli rapora yazılmamış plaka faturası. */
+function invoiceIsLeftoverMasraf(kind: string, ym: string, reportMonth: string, expenseYm: string, inv: any) {
+  if (!ym || !reportMonth || !expenseYm) return false;
+  if (ym > expenseYm) return false;
+  if (POLICY_KINDS.has(kind) && !isPaidExpense(inv)) return false;
+  if (invoiceFitsReportWindow(kind, ym, reportMonth, expenseYm, inv)) return false;
+  return ym < reportMonth || ym === reportMonth || ym === expenseYm;
+}
+
 export function invoicesForReportMasraf(
   invoices: any[],
   plate: string,
   reportYm: string,
   cleanNumber: (v: any) => number,
-  vehicles: any[] = []
+  vehicles: any[] = [],
+  usedInvoiceIds: Iterable<string> = []
 ) {
   const reportMonth = String(reportYm || '').slice(0, 7);
   const expenseYm = expenseMonthAfter(reportYm);
-  const months = new Set([reportMonth, expenseYm].filter(Boolean));
   const key = specialPlateKey(plate);
   const veh = (vehicles || []).find((row: any) => vehiclePlateOf(row) === key);
+  const used = new Set([...usedInvoiceIds].map((id) => String(id || '')).filter(Boolean));
   const fromInv: SpecialExpenseLine[] = [];
   const seen = new Set<string>();
   (invoices || []).forEach((inv: any) => {
-    if (SKIP_EXPENSE.has(String(inv.category || ''))) return;
-    if (String(inv.direction || '') === 'outgoing') return;
-    const rawCat = String(inv.category || '');
-    if (rawCat === 'general_fuel' || rawCat === 'fuel' || rawCat === 'hgs') return;
-    if (!plateOnExpense(inv, key)) return;
+    if (!plateExpenseCandidate(inv, key)) return;
     const kind = classifyPlateMasraf(inv);
     const book = expenseBookDate(inv);
     const ym = book.slice(0, 7);
-    if (!months.has(ym)) return;
-    if (POLICY_KINDS.has(kind)) {
-      if (!isPaidExpense(inv)) return;
-    } else if (ym !== expenseYm) {
-      return;
-    }
-    const id = String(inv.id || `${inv.invoice_no}-${book}`);
-    if (seen.has(id)) return;
+    if (!invoiceFitsReportWindow(kind, ym, reportMonth, expenseYm, inv)) return;
+    const id = invoiceIdOf(inv, book);
+    if (used.has(id) || seen.has(id)) return;
     seen.add(id);
-    const fallback = String(inv.invoice_no || inv.description || 'Gider').trim();
-    fromInv.push({
-      id,
-      date: book.slice(0, 10),
-      sortKey: bookDateSortKey(book.slice(0, 10), inv.created_at),
-      category: kind,
-      title: POLICY_KINDS.has(kind) ? policyLineTitle(kind, veh, fallback) : fallback,
-      amount: cleanNumber(inv.total_amount),
-      kind: 'masraf'
-    });
+    fromInv.push(expenseLineFromInvoice(inv, kind, book, veh, cleanNumber));
   });
   const havePolicy = new Set(fromInv.filter(e => POLICY_KINDS.has(e.category)).map(e => e.category));
+  (invoices || []).forEach((inv: any) => {
+    if (!plateExpenseCandidate(inv, key)) return;
+    const kind = classifyPlateMasraf(inv);
+    const book = expenseBookDate(inv);
+    const ym = book.slice(0, 7);
+    if (!invoiceIsLeftoverMasraf(kind, ym, reportMonth, expenseYm, inv)) return;
+    const id = invoiceIdOf(inv, book);
+    if (used.has(id) || seen.has(id)) return;
+    seen.add(id);
+    fromInv.push({ ...expenseLineFromInvoice(inv, kind, book, veh, cleanNumber), leftover: true });
+  });
   const extra = [...kunyeMasrafForMonth(vehicles, plate, reportMonth, cleanNumber), ...kunyeMasrafForMonth(vehicles, plate, expenseYm, cleanNumber)]
     .filter(k => !havePolicy.has(k.category));
   const extraSeen = new Set<string>();
@@ -569,6 +616,223 @@ function escHtml(s: any) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+export type SpecialPlateSavedLine = {
+  id: string;
+  date: string;
+  sortDate: string;
+  kind: string;
+  title: string;
+  amount: number;
+};
+
+export type SpecialPlateFrozenReport = {
+  plate: string;
+  yearMonth: string;
+  driver: string;
+  draft: SpecialPlateDraft;
+  override: SpecialMonthOverride;
+  lines: SpecialPlateSavedLine[];
+  expenseLines: SpecialExpenseLine[];
+  usedInvoiceIds: string[];
+  leftoverInvoiceIds: string[];
+  savedAt: string;
+};
+
+export type SpecialPlateReportRow = {
+  id: string;
+  plate: string;
+  plate_key: string;
+  year_month: string;
+  locked: boolean;
+  kalan: number;
+  report: SpecialPlateFrozenReport;
+  created_at?: string;
+  updated_at?: string;
+  locked_at?: string | null;
+};
+
+export const SPECIAL_PLATE_REPORTS_MISSING =
+  'Özel plaka rapor tablosu yok. supabase/setup_special_plate_reports.sql dosyasını SQL Editor’da bir kez Run edin.';
+
+export function specialPlateReportsTableMissing(err: any) {
+  const msg = String(err?.message || err || '');
+  return /special_plate_reports|schema cache|does not exist|Could not find the table/i.test(msg);
+}
+
+function asSavedLine(raw: any): SpecialPlateSavedLine | null {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    id: String(raw.id || ''),
+    date: String(raw.date || ''),
+    sortDate: String(raw.sortDate || raw.sortKey || raw.date || ''),
+    kind: String(raw.kind || ''),
+    title: String(raw.title || ''),
+    amount: Number(raw.amount) || 0
+  };
+}
+
+function asExpenseLine(raw: any): SpecialExpenseLine | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = raw.kind === 'mazot' || raw.kind === 'hgs' ? raw.kind : 'masraf';
+  return {
+    id: String(raw.id || ''),
+    date: String(raw.date || ''),
+    sortKey: raw.sortKey ? String(raw.sortKey) : undefined,
+    category: String(raw.category || 'masraf'),
+    title: String(raw.title || ''),
+    amount: Number(raw.amount) || 0,
+    kind,
+    leftover: raw.leftover === true
+  };
+}
+
+export function parseSpecialPlateReportRow(row: any): SpecialPlateReportRow | null {
+  if (!row || typeof row !== 'object') return null;
+  const plate = String(row.plate || '').trim();
+  const yearMonth = String(row.year_month || '').slice(0, 7);
+  if (!plate || !/^\d{4}-\d{2}$/.test(yearMonth)) return null;
+  const raw = row.report && typeof row.report === 'object' ? row.report : {};
+  const draft = raw.draft && typeof raw.draft === 'object' ? raw.draft as SpecialPlateDraft : null;
+  if (!draft) return null;
+  const lines = Array.isArray(raw.lines) ? raw.lines.map(asSavedLine).filter(Boolean) as SpecialPlateSavedLine[] : [];
+  const expenseLines = Array.isArray(raw.expenseLines)
+    ? raw.expenseLines.map(asExpenseLine).filter(Boolean) as SpecialExpenseLine[]
+    : [];
+  const usedInvoiceIds = Array.isArray(raw.usedInvoiceIds)
+    ? raw.usedInvoiceIds.map((id: any) => String(id || '')).filter(Boolean)
+    : [];
+  const leftoverInvoiceIds = Array.isArray(raw.leftoverInvoiceIds)
+    ? raw.leftoverInvoiceIds.map((id: any) => String(id || '')).filter(Boolean)
+    : [];
+  return {
+    id: String(row.id || ''),
+    plate,
+    plate_key: String(row.plate_key || specialPlateKey(plate)),
+    year_month: yearMonth,
+    locked: row.locked === true,
+    kalan: Number(row.kalan ?? draft.kalan) || 0,
+    report: {
+      plate: String(raw.plate || plate),
+      yearMonth: String(raw.yearMonth || yearMonth).slice(0, 7),
+      driver: String(raw.driver || ''),
+      draft,
+      override: raw.override && typeof raw.override === 'object' ? raw.override : {},
+      lines,
+      expenseLines,
+      usedInvoiceIds,
+      leftoverInvoiceIds,
+      savedAt: String(raw.savedAt || row.updated_at || row.created_at || '')
+    },
+    created_at: row.created_at ? String(row.created_at) : undefined,
+    updated_at: row.updated_at ? String(row.updated_at) : undefined,
+    locked_at: row.locked_at ? String(row.locked_at) : null
+  };
+}
+
+export function reportRowKey(plate: string, ym: string) {
+  return `${specialPlateKey(plate)}|${String(ym || '').slice(0, 7)}`;
+}
+
+export function findSpecialPlateReport(
+  rows: SpecialPlateReportRow[],
+  plate: string,
+  ym: string
+) {
+  const key = reportRowKey(plate, ym);
+  return (rows || []).find((r) => reportRowKey(r.plate, r.year_month) === key) || null;
+}
+
+export function reportsForPlate(rows: SpecialPlateReportRow[], plate: string) {
+  const key = specialPlateKey(plate);
+  return (rows || [])
+    .filter((r) => specialPlateKey(r.plate) === key)
+    .sort((a, b) => String(b.year_month).localeCompare(String(a.year_month)));
+}
+
+export function lockedUsedInvoiceIds(
+  rows: SpecialPlateReportRow[],
+  except?: { plate: string; yearMonth: string }
+) {
+  const skip = except ? reportRowKey(except.plate, except.yearMonth) : '';
+  const ids = new Set<string>();
+  (rows || []).forEach((row) => {
+    if (!row.locked) return;
+    if (skip && reportRowKey(row.plate, row.year_month) === skip) return;
+    (row.report?.usedInvoiceIds || []).forEach((id) => {
+      if (id) ids.add(String(id));
+    });
+  });
+  return ids;
+}
+
+export function usedInvoiceIdsFromExpenses(expenses: SpecialExpenseLine[], dropped: string[] = []) {
+  const drop = new Set(dropped || []);
+  return (expenses || [])
+    .filter((e) => e.kind === 'masraf' && !drop.has(e.id) && !isKunyeExpenseId(e.id))
+    .map((e) => e.id)
+    .filter(Boolean);
+}
+
+export function leftoverInvoiceIdsForReport(
+  invoices: any[],
+  plate: string,
+  reportYm: string,
+  usedInvoiceIds: Iterable<string> = []
+) {
+  const reportMonth = String(reportYm || '').slice(0, 7);
+  const expenseYm = expenseMonthAfter(reportYm);
+  const key = specialPlateKey(plate);
+  const used = new Set([...usedInvoiceIds].map((id) => String(id || '')).filter(Boolean));
+  const ids: string[] = [];
+  (invoices || []).forEach((inv: any) => {
+    if (!plateExpenseCandidate(inv, key)) return;
+    const kind = classifyPlateMasraf(inv);
+    const book = expenseBookDate(inv);
+    const ym = book.slice(0, 7);
+    if (!invoiceIsLeftoverMasraf(kind, ym, reportMonth, expenseYm, inv)) return;
+    const id = invoiceIdOf(inv, book);
+    if (!id || used.has(id) || ids.includes(id)) return;
+    ids.push(id);
+  });
+  return ids;
+}
+
+export function invoiceLockConflict(
+  usedInvoiceIds: string[],
+  rows: SpecialPlateReportRow[],
+  plate: string,
+  ym: string
+) {
+  const taken = lockedUsedInvoiceIds(rows, { plate, yearMonth: ym });
+  return (usedInvoiceIds || []).find((id) => taken.has(String(id))) || '';
+}
+
+export function freezeSpecialPlateReport(opts: {
+  plate: string;
+  yearMonth: string;
+  driver: string;
+  draft: SpecialPlateDraft;
+  override: SpecialMonthOverride;
+  expenses: SpecialExpenseLine[];
+  dropped: string[];
+  lines: SpecialPlateSavedLine[];
+  leftoverInvoiceIds?: string[];
+}): SpecialPlateFrozenReport {
+  const usedInvoiceIds = usedInvoiceIdsFromExpenses(opts.expenses, opts.dropped);
+  return {
+    plate: String(opts.plate || '').trim(),
+    yearMonth: String(opts.yearMonth || '').slice(0, 7),
+    driver: String(opts.driver || ''),
+    draft: opts.draft,
+    override: opts.override || {},
+    lines: opts.lines || [],
+    expenseLines: opts.expenses || [],
+    usedInvoiceIds,
+    leftoverInvoiceIds: opts.leftoverInvoiceIds || [],
+    savedAt: new Date().toISOString()
+  };
 }
 
 export function specialPlatePdfFileName(plate: string, ym: string) {

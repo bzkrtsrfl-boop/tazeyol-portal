@@ -128,6 +128,14 @@ import { inferVehicleChargeKind, stripVehicleChargeTags, vehicleChargeTag, type 
 import MonthlyViewPage from './MonthlyViewPage';
 import GelenFaturalarPage from './GelenFaturalarPage';
 import SpecialPlateReportPage from './SpecialPlateReportPage';
+import {
+  parseSpecialPlateReportRow,
+  specialPlateKey,
+  SPECIAL_PLATE_REPORTS_MISSING,
+  specialPlateReportsTableMissing,
+  type SpecialPlateFrozenReport,
+  type SpecialPlateReportRow
+} from './specialPlateReport';
 
 // KURUMSAL TAZEYOL LOGO + ERP BİLEŞENİ
 function PortalTechFooter() {
@@ -2085,6 +2093,81 @@ export default function App() {
   const isAdmin = currentUserRole === 'admin';
   const isReporter = currentUserRole === 'reporter';
   const isSaha = currentUserRole === 'saha';
+
+  const applySpecialPlateReportRows = (rows: any[]) => {
+    setDbSpecialPlateReports(
+      (rows || []).map(parseSpecialPlateReportRow).filter(Boolean) as SpecialPlateReportRow[]
+    );
+  };
+
+  const loadSpecialPlateReports = async () => {
+    try {
+      const rows = await fetchAllRows('special_plate_reports', { column: 'year_month', ascending: false });
+      applySpecialPlateReportRows(rows);
+      setSpecialPlateReportsMissing(false);
+    } catch (err: any) {
+      if (specialPlateReportsTableMissing(err)) {
+        setSpecialPlateReportsMissing(true);
+        setDbSpecialPlateReports([]);
+      } else {
+        console.error('special_plate_reports', err);
+        throw err;
+      }
+    } finally {
+      setSpecialPlateReportsReady(true);
+    }
+  };
+
+  const lockSpecialPlateReport = async (payload: {
+    plate: string;
+    yearMonth: string;
+    kalan: number;
+    report: SpecialPlateFrozenReport;
+  }) => {
+    if (!isAdmin) throw new Error('Raporu yalnız yetkili kullanıcı set edip kilitleyebilir.');
+    if (specialPlateReportsMissing) throw new Error(SPECIAL_PLATE_REPORTS_MISSING);
+    const now = new Date().toISOString();
+    const body = {
+      plate: String(payload.plate || '').trim(),
+      plate_key: specialPlateKey(payload.plate),
+      year_month: String(payload.yearMonth || '').slice(0, 7),
+      locked: true,
+      kalan: Number(payload.kalan) || 0,
+      report: payload.report,
+      locked_at: now,
+      locked_by: currentUserId,
+      updated_at: now
+    };
+    const { error } = await supabase
+      .from('special_plate_reports')
+      .upsert(body, { onConflict: 'plate_key,year_month' });
+    if (error) {
+      if (specialPlateReportsTableMissing(error)) {
+        setSpecialPlateReportsMissing(true);
+        throw new Error(SPECIAL_PLATE_REPORTS_MISSING);
+      }
+      throw new Error(error.message || 'Rapor kaydedilemedi.');
+    }
+    await loadSpecialPlateReports();
+  };
+
+  const unlockSpecialPlateReport = async (id: string) => {
+    if (!isAdmin) throw new Error('Kilidi yalnız yetkili kullanıcı açabilir.');
+    if (specialPlateReportsMissing) throw new Error(SPECIAL_PLATE_REPORTS_MISSING);
+    const { error } = await supabase
+      .from('special_plate_reports')
+      .update({ locked: false, updated_at: new Date().toISOString() })
+      .eq('id', id);
+    if (error) {
+      if (specialPlateReportsTableMissing(error)) {
+        setSpecialPlateReportsMissing(true);
+        throw new Error(SPECIAL_PLATE_REPORTS_MISSING);
+      }
+      throw new Error(error.message || 'Kilit açılamadı.');
+    }
+    await loadSpecialPlateReports();
+  };
+
   const canViewMod = (mod: string) => {
     if (isAdmin || isReporter) return true;
     if (mod === 'overview') return false;
@@ -2302,6 +2385,9 @@ export default function App() {
   const [isRentalSettlementModalOpen, setIsRentalSettlementModalOpen] = useState(false);
   const [rentalFleetMode, setRentalFleetMode] = useState<'add' | 'identity'>('add');
   const [dbRentalSettlements, setDbRentalSettlements] = useState<any[]>([]);
+  const [dbSpecialPlateReports, setDbSpecialPlateReports] = useState<SpecialPlateReportRow[]>([]);
+  const [specialPlateReportsMissing, setSpecialPlateReportsMissing] = useState(false);
+  const [specialPlateReportsReady, setSpecialPlateReportsReady] = useState(false);
   const [dbRentalTariffs, setDbRentalTariffs] = useState<any[]>([]);
   const [rentalVisitUnits, setRentalVisitUnits] = useState<Record<string, number>>({});
   const [rentalSettlementSearch, setRentalSettlementSearch] = useState('');
@@ -2645,7 +2731,8 @@ export default function App() {
             aracAssignData,
             aracJobData,
             aracPlaceData,
-            disAlimData
+            disAlimData,
+            specialPlateReportData
           ] = await Promise.all([
             loadIf(want('sub_accounts'), 'subcontractor_ledger'),
             loadIf(want('subcontractors') || want('incoming_invoices') || want('payments'), 'incoming_hakedis', { column: 'created_at', ascending: false }),
@@ -2659,7 +2746,19 @@ export default function App() {
             loadIf(want('arac_filosu') || want('profitability') || (isAdmin && want('rental_settlements')), 'fleet_vehicle_assignments'),
             loadIf(want('arac_filosu') || isAdmin, 'fleet_code_jobs', { column: 'sort_order', ascending: true }),
             loadIf(want('arac_filosu') || isAdmin, 'fleet_code_places', { column: 'sort_order', ascending: true }),
-            loadIf(want('dis_alim'), 'dis_alim_lines', { column: 'invoice_date', ascending: false })
+            loadIf(want('dis_alim'), 'dis_alim_lines', { column: 'invoice_date', ascending: false }),
+            (async () => {
+              if (!(isAdmin || isReporter)) return { missing: false, rows: [] as any[] };
+              try {
+                const rows = await fetchAllRows('special_plate_reports', { column: 'year_month', ascending: false });
+                return { missing: false, rows };
+              } catch (err: any) {
+                if (specialPlateReportsTableMissing(err)) return { missing: true, rows: [] as any[] };
+                console.error('special_plate_reports', err);
+                if (!loadFails.includes('special_plate_reports')) loadFails.push('special_plate_reports');
+                return { missing: false, rows: [] as any[] };
+              }
+            })()
           ]);
           if (gen !== portalLoadGen.current) return;
           setDbSubcontractorsLedger(ledgerData);
@@ -2675,8 +2774,14 @@ export default function App() {
           setDbAracJobs(aracJobData);
           setDbAracPlaces(aracPlaceData);
           setDbDisAlimLines(disAlimData);
+          applySpecialPlateReportRows(specialPlateReportData.rows);
+          setSpecialPlateReportsMissing(!!specialPlateReportData.missing);
+          setSpecialPlateReportsReady(true);
           setOpsReady(true);
           warnLoadFails();
+          if (specialPlateReportData.missing) {
+            alert(SPECIAL_PLATE_REPORTS_MISSING);
+          }
         })();
         return opsFlight;
       };
@@ -12244,6 +12349,11 @@ export default function App() {
               return { base: p.base, bonus: p.bonus };
             }}
             employmentFactor={(hire, yearMonth) => Number(employmentShareForMonth(hire, yearMonth).factor) || 0}
+            savedReports={dbSpecialPlateReports}
+            reportsTableMissing={specialPlateReportsMissing}
+            reportsReady={specialPlateReportsReady}
+            onLockReport={lockSpecialPlateReport}
+            onUnlockReport={unlockSpecialPlateReport}
           />
         )}
 
