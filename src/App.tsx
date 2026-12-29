@@ -262,6 +262,13 @@ function stripExpensePlateTags(title: string) {
   );
 }
 
+function expenseFormParty(inv: any) {
+  const company = String(inv?.supplier_name || '').trim();
+  const note = String(inv?.description || '').trim();
+  if (company || note) return { companyName: company, note };
+  return { companyName: stripExpensePlateTags(String(inv?.invoice_no || '')), note: '' };
+}
+
 function lastExpensePlateTag(title: string) {
   const tags = [...String(title || '').matchAll(/\[([^\]]+)\]/g)]
     .map(m => m[1])
@@ -347,6 +354,39 @@ function addYearMonth(ym: string, add: number) {
   if (!y || !m) return '';
   const s = shiftYearMonth(y, m, add);
   return `${s.y}-${pad2(s.m)}`;
+}
+
+function nextMonthFirstDay(date: string) {
+  const next = addYearMonth(String(date || '').slice(0, 7), 1);
+  return next ? `${next}-01` : String(date || '');
+}
+
+function parseAdvanceFirstCutDate(source: any) {
+  const direct = String(source?.first_cut_date || '').slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) return direct;
+  const text = `${source?.notes || ''} ${source?.description || ''} ${source?.invoice_no || ''} ${typeof source === 'string' ? source : ''}`;
+  const m = text.match(/mahsup\s+(\d{4}-\d{2}-\d{2})/i) || text.match(/İlk taksit mahsup:\s*(\d{4}-\d{2}-\d{2})/i);
+  return m ? m[1] : '';
+}
+
+function installmentAppliesToInvoice(invDate: string, advDate: string, inst: number, firstCutDate: string) {
+  const invYm = String(invDate || '').slice(0, 7);
+  if (!invYm || inst <= 1) return false;
+  if (firstCutDate) {
+    if (!invDate || invDate < firstCutDate) return false;
+    const startYm = firstCutDate.slice(0, 7);
+    const lastYm = addYearMonth(startYm, inst - 1);
+    return !!lastYm && invYm >= startYm && invYm <= lastYm;
+  }
+  const advYm = String(advDate || '').slice(0, 7);
+  if (!advYm) return false;
+  if (invYm === advYm) return true;
+  if (invYm < advYm) {
+    const first = addYearMonth(advYm, 1 - inst);
+    return !!first && invYm >= first;
+  }
+  const last = addYearMonth(advYm, inst - 1);
+  return !!last && invYm <= last;
 }
 
 function calendarMonthRange(ym: string) {
@@ -3461,6 +3501,7 @@ export default function App() {
     installmentCount: '2',
     targetAccount: 'bank',
     date: new Date().toISOString().split('T')[0],
+    firstCutDate: nextMonthFirstDay(new Date().toISOString().split('T')[0]),
     note: ''
   });
 
@@ -3512,6 +3553,7 @@ export default function App() {
   const [expenseFormData, setExpenseFormData] = useState({
     category: 'maintenance',
     companyName: '',
+    note: '',
     plateNumber: '',
     vehicleCharge: '' as '' | VehicleChargeKind,
     invoiceNo: '',
@@ -5337,7 +5379,7 @@ export default function App() {
   };
 
   const buildContractorAccount = (sub: any) => {
-    const lines: { id: string; date: string; type: string; desc: string; debit: number; credit: number; isManual?: boolean; rawId?: any }[] = [];
+    const lines: { id: string; date: string; type: string; desc: string; debit: number; credit: number; isManual?: boolean; rawId?: any; advanceId?: any; invoiceId?: any }[] = [];
     const empty = {
       lines: [] as (typeof lines[number] & { balance: number })[],
       openTerms: [] as {
@@ -5361,7 +5403,15 @@ export default function App() {
       leftoverAdvance: 0,
       listInvoice: 0,
       listOut: 0,
-      listBalance: 0
+      listBalance: 0,
+      termRemains: [] as {
+        invoiceId: any;
+        term: 'term1' | 'term2';
+        gross: number;
+        remain: number;
+        advanceCut: number;
+        statusPaid: boolean;
+      }[]
     };
     if (!sub) return empty;
     const contractorName = String(sub.company_name || sub.name || '');
@@ -5408,13 +5458,23 @@ export default function App() {
         return;
       }
       advAmounts.push(amt);
+      const cashInv = (dbInvoices || []).find((inv: any) => {
+        if (inv.category !== 'subcontractor_advance_paid') return false;
+        const no = String(inv.invoice_no || '');
+        if (!matchesContractor(sub, extractAdvanceContractorName(no))) return false;
+        if (!amountsClose(cleanNumber(inv.total_amount), amt, 0.05)) return false;
+        const d = sanitizeDate(inv.issue_date || inv.created_at);
+        return !date || !d || d === date;
+      });
       lines.push({
         id: 'adv_' + (adv.id || idx),
         date,
         type: inst > 1 ? `Taksitli avans (${inst} taksit)` : 'Peşin avans',
         desc: (adv.notes || adv.description || 'Verilen avans').replace(/\(\s*1\s*Taksit\s*\)/i, '').trim(),
         debit: 0,
-        credit: amt
+        credit: amt,
+        advanceId: adv.id,
+        invoiceId: cashInv?.id
       });
     });
     (dbInvoices || []).forEach((inv: any) => {
@@ -5431,13 +5491,22 @@ export default function App() {
         return;
       }
       advAmounts.push(amt);
+      const advHit = (dbAdvances || []).find((adv: any) => {
+        if (adv.target_type && adv.target_type !== 'contractor') return false;
+        if (!matchesContractor(sub, adv.target_name, adv.target_id)) return false;
+        if (!amountsClose(cleanNumber(adv.total_amount), amt, 0.05)) return false;
+        const d = sanitizeDate(adv.issue_date || adv.created_at);
+        return !date || !d || d === date;
+      });
       lines.push({
         id: 'advinv_' + inv.id,
         date,
         type: inst > 1 ? `Taksitli avans (${inst} taksit)` : 'Peşin avans',
         desc: no.replace(/\(\s*1\s*Taksit\s*\)/i, '').trim(),
         debit: 0,
-        credit: amt
+        credit: amt,
+        advanceId: advHit?.id,
+        invoiceId: inv.id
       });
     });
     type Slot = {
@@ -5480,7 +5549,7 @@ export default function App() {
     });
     slots.sort((a, b) => (a.issueDate || '').localeCompare(b.issueDate || '') || (a.term === b.term ? 0 : a.term === 'term1' ? -1 : 1));
 
-    const advanceRows: { date: string; amount: number; inst: number }[] = [];
+    const advanceRows: { date: string; amount: number; inst: number; firstCut: string }[] = [];
     (dbAdvances || []).forEach((adv: any) => {
       if (adv.target_type && adv.target_type !== 'contractor') return;
       if (!matchesContractor(sub, adv.target_name, adv.target_id)) return;
@@ -5488,7 +5557,12 @@ export default function App() {
       if (amt <= 0) return;
       const inst = Math.max(1, Number(adv.total_installments) || 1);
       if (inst <= 1 && septTotal > 0.01 && amt > septTotal * 0.5 + 1) return;
-      advanceRows.push({ date: sanitizeDate(adv.issue_date || adv.created_at), amount: amt, inst });
+      advanceRows.push({
+        date: sanitizeDate(adv.issue_date || adv.created_at),
+        amount: amt,
+        inst,
+        firstCut: parseAdvanceFirstCutDate(adv)
+      });
     });
     (dbInvoices || []).forEach((inv: any) => {
       if (inv.category !== 'subcontractor_advance_paid') return;
@@ -5500,26 +5574,21 @@ export default function App() {
       if (amt <= 0) return;
       if (advanceRows.some(x => amountsClose(x.amount, amt))) return;
       if (inst <= 1 && septTotal > 0.01 && amt > septTotal * 0.5 + 1) return;
-      advanceRows.push({ date: sanitizeDate(inv.issue_date || inv.created_at), amount: amt, inst });
+      advanceRows.push({
+        date: sanitizeDate(inv.issue_date || inv.created_at),
+        amount: amt,
+        inst,
+        firstCut: parseAdvanceFirstCutDate(inv)
+      });
     });
 
-    const instMonthOk = (advYm: string, invYm: string, inst: number) => {
-      if (!advYm || !invYm) return false;
-      if (invYm === advYm) return true;
-      if (invYm < advYm) {
-        const first = addYearMonth(advYm, 1 - inst);
-        return !!first && invYm >= first;
-      }
-      const last = addYearMonth(advYm, inst - 1);
-      return !!last && invYm <= last;
-    };
     advanceRows.filter(a => a.inst > 1).forEach(a => {
       const slice = Math.round((a.amount / a.inst) * 100) / 100;
       const months = [...new Set(invoices.map((inv: any) => sanitizeDate(inv.issue_date || inv.created_at).slice(0, 7)).filter(Boolean))];
       months.forEach(ym => {
-        if (!instMonthOk((a.date || '').slice(0, 7), ym, a.inst)) return;
         let left = slice;
         slots.filter(s => s.term === 'term1' && s.issueDate.startsWith(ym)).forEach(s => {
+          if (!installmentAppliesToInvoice(s.issueDate, a.date, a.inst, a.firstCut)) return;
           if (left <= 0.009 || s.net <= 0.009) return;
           const cut = Math.round(Math.min(s.net, left) * 100) / 100;
           s.net = Math.round((s.net - cut) * 100) / 100;
@@ -5667,6 +5736,17 @@ export default function App() {
     cutOpenPesin('term1');
     cutOpenPesin('term2');
     const leftoverAdvance = pesinStillOpen > 0.009 ? pesinStillOpen : 0;
+    const termRemains = slots.map(s => {
+      const remain = s.statusPaid ? 0 : Math.round(((s.remain ?? s.net) || 0) * 100) / 100;
+      return {
+        invoiceId: s.invoiceId,
+        term: s.term,
+        gross: s.gross,
+        remain,
+        advanceCut: Math.round(Math.max(0, s.gross - (s.statusPaid ? s.gross : remain)) * 100) / 100,
+        statusPaid: s.statusPaid
+      };
+    });
     const iban = findContractorIban(contractorName);
     const invoiceIds = new Set(invoices.map((inv: any) => String(inv.id)));
     const openTerms = slots
@@ -5698,7 +5778,8 @@ export default function App() {
       leftoverAdvance,
       listInvoice: totalInvoice,
       listOut: totalOut,
-      listBalance: balance
+      listBalance: balance,
+      termRemains
     };
   };
 
@@ -5799,6 +5880,14 @@ export default function App() {
       const inst = Math.max(1, Number(a.total_installments) || 1);
       const isInst = inst > 1;
       if (isInst && String(a.last_applied_month || '') === ym) return;
+      if (isInst) {
+        const firstCut = parseAdvanceFirstCutDate(a);
+        if (firstCut) {
+          const startYm = firstCut.slice(0, 7);
+          const lastYm = addYearMonth(startYm, inst - 1);
+          if (!startYm || ym < startYm || (lastYm && ym > lastYm)) return;
+        }
+      }
       const apply = Math.round((isInst ? Math.min(remaining, cleanNumber(a.total_amount) / inst) : remaining) * 100) / 100;
       addCut(String(a.target_name || a.target_id || ''), remaining, apply, isInst, a.id);
     });
@@ -5866,16 +5955,7 @@ export default function App() {
     const who = extractContractorName(String(inv.invoice_no || ''));
     const invYm = sanitizeDate(inv.issue_date || inv.created_at).slice(0, 7);
     if (!invYm || !who) return 0;
-    const inWindow = (advYm: string, inst: number) => {
-      if (!advYm) return false;
-      if (invYm === advYm) return true;
-      if (invYm < advYm) {
-        const first = addYearMonth(advYm, 1 - inst);
-        return !!first && invYm >= first;
-      }
-      const last = addYearMonth(advYm, inst - 1);
-      return !!last && invYm <= last;
-    };
+    const invDate = sanitizeDate(inv.issue_date || inv.created_at);
     let cut = 0;
     (dbAdvances || []).forEach((adv: any) => {
       if (adv.target_type && adv.target_type !== 'contractor') return;
@@ -5883,7 +5963,7 @@ export default function App() {
       const inst = Math.max(1, Number(adv.total_installments) || 1);
       if (inst <= 1) return;
       const date = sanitizeDate(adv.issue_date || adv.created_at);
-      if (!inWindow((date || '').slice(0, 7), inst)) return;
+      if (!installmentAppliesToInvoice(invDate, date, inst, parseAdvanceFirstCutDate(adv))) return;
       cut += cleanNumber(adv.total_amount) / inst;
     });
     (dbInvoices || []).forEach((row: any) => {
@@ -5894,7 +5974,7 @@ export default function App() {
       const inst = instMatch ? Number(instMatch[1]) : 1;
       if (inst <= 1) return;
       const date = sanitizeDate(row.issue_date || row.created_at);
-      if (!inWindow((date || '').slice(0, 7), inst)) return;
+      if (!installmentAppliesToInvoice(invDate, date, inst, parseAdvanceFirstCutDate(row))) return;
       if ((dbAdvances || []).some((a: any) => amountsClose(cleanNumber(a.total_amount), cleanNumber(row.total_amount)))) return;
       cut += cleanNumber(row.total_amount) / inst;
     });
@@ -5954,24 +6034,31 @@ export default function App() {
       const total = cleanNumber(inv.total_amount);
       const t1Gross = Math.round((total / 2) * 100) / 100;
       const t2Gross = Math.round((total - t1Gross) * 100) / 100;
-      const whoKey = normalizeContractorKey(extractContractorName(String(inv.invoice_no || '')));
+      const who = extractContractorName(String(inv.invoice_no || '')) || String(inv.supplier_name || '');
+      const sub = (activeSubcontractors || []).find((s: any) => matchesContractor(s, who));
+      const acc = sub ? contractorAccountsBySubId.get(String(sub.id)) : undefined;
+      const t1Cari = acc?.termRemains?.find(t => String(t.invoiceId) === String(inv.id) && t.term === 'term1');
+      const t2Cari = acc?.termRemains?.find(t => String(t.invoiceId) === String(inv.id) && t.term === 'term2');
+      const whoKey = normalizeContractorKey(who);
       const ym = sanitizeDate(inv.issue_date || inv.created_at).slice(0, 7);
       const poolKey = `${whoKey}|${ym}`;
       const pool = instPool.get(poolKey) || 0;
       const instCut = Math.round(Math.min(t1Gross, pool) * 100) / 100;
       if (instCut > 0) instPool.set(poolKey, Math.round((pool - instCut) * 100) / 100);
-      const isT1Paid = inv.term1_status === 'paid';
-      const isT2Paid = inv.term2_status === 'paid';
-      const dynamicT1 = isT1Paid ? 0 : Math.round((t1Gross - instCut) * 100) / 100;
-      const dynamicT2 = isT2Paid ? 0 : t2Gross;
+      const isT1Paid = inv.term1_status === 'paid' || inv.status === 'paid';
+      const isT2Paid = inv.term2_status === 'paid' || inv.status === 'paid';
+      const dynamicT1 = isT1Paid ? 0 : (t1Cari ? t1Cari.remain : Math.round((t1Gross - instCut) * 100) / 100);
+      const dynamicT2 = isT2Paid ? 0 : (t2Cari ? t2Cari.remain : t2Gross);
+      const deductedAdvAmt = isT1Paid ? 0 : (t1Cari ? t1Cari.advanceCut : instCut);
+      const deductedAdvForT2 = isT2Paid ? 0 : (t2Cari ? t2Cari.advanceCut : 0);
       return {
         inv,
         t1: t1Gross,
         t2: t2Gross,
         isT1Paid,
         isT2Paid,
-        deductedAdvAmt: instCut,
-        deductedAdvForT2: 0,
+        deductedAdvAmt,
+        deductedAdvForT2,
         dynamicT1,
         dynamicT2,
         total
@@ -5997,7 +6084,7 @@ export default function App() {
 
   const hakedisOpenView = useMemo(
     () => buildHakedisView('', 'pending', 'issue_date', 'desc'),
-    [dbInvoices, dbAdvances, dbSubcontractors]
+    [dbInvoices, dbAdvances, dbSubcontractors, contractorAccountsBySubId, activeSubcontractors]
   );
 
   const upcomingContractorPayables = useMemo(() => {
@@ -6081,7 +6168,7 @@ export default function App() {
 
   const visibleHakedisRows = useMemo(
     () => buildHakedisView(subSearchTerm, subStatusFilter, subSortField, subSortOrder),
-    [dbInvoices, dbAdvances, dbSubcontractors, subSearchTerm, subStatusFilter, subSortField, subSortOrder]
+    [dbInvoices, dbAdvances, dbSubcontractors, subSearchTerm, subStatusFilter, subSortField, subSortOrder, contractorAccountsBySubId, activeSubcontractors]
   );
 
   const visibleGeneralExpenses = useMemo(() => {
@@ -6142,6 +6229,8 @@ export default function App() {
         if (!term) return true;
         const catLabel = expenseCategoryLabel(String(i.category || '')).toLocaleLowerCase('tr-TR');
         return String(i.invoice_no || '').toLocaleLowerCase('tr-TR').includes(term)
+          || String(i.supplier_name || '').toLocaleLowerCase('tr-TR').includes(term)
+          || String(i.description || '').toLocaleLowerCase('tr-TR').includes(term)
           || String(i.category || '').toLocaleLowerCase('tr-TR').includes(term)
           || catLabel.includes(term);
       })
@@ -6785,12 +6874,20 @@ export default function App() {
       const todayStr = subPaymentFormData.date || new Date().toISOString().split('T')[0];
       const instCount = Math.max(1, parseInt(subPaymentFormData.installmentCount) || 1);
       const isInstallment = subPaymentFormData.actionType === 'installment_advance';
+      const firstCutDate = isInstallment
+        ? (subPaymentFormData.firstCutDate || nextMonthFirstDay(todayStr))
+        : '';
+      if (isInstallment && !firstCutDate) {
+        alert('İlk taksitin mahsup edileceği tarihi seçin.');
+        return;
+      }
       const singleDeduction = isInstallment ? amt / instCount : amt;
       const fromBank = subPaymentFormData.targetAccount === 'bank';
       const name = subPaymentFormData.subcontractorName.trim();
       const kind = isInstallment ? `${instCount} Taksit` : 'Peşin Avans';
       const sourceTag = fromBank ? ' (Banka)' : ' (Kasa)';
-      const titleFor = (n: number) => `AVANS - ${name} (${kind} · ${todayStr} · ${amt}${n > 1 ? ' · ' + n : ''})${sourceTag}`;
+      const cutTag = isInstallment ? ` · mahsup ${firstCutDate}` : '';
+      const titleFor = (n: number) => `AVANS - ${name} (${kind} · ${todayStr} · ${amt}${cutTag}${n > 1 ? ' · ' + n : ''})${sourceTag}`;
       let invIns: { data: { id: string } | null; error: { message?: string } | null } = { data: null, error: { message: 'Avans numarası üretilemedi.' } };
       for (let n = 1; n <= 20; n++) {
         const row: any = {
@@ -6823,14 +6920,20 @@ export default function App() {
         total_installments: isInstallment ? instCount : 1,
         remaining_amount: amt,
         last_applied_month: null,
+        first_cut_date: isInstallment ? firstCutDate : null,
         issue_date: todayStr,
         notes: isInstallment 
-          ? `Taksit başı düşüm: ${singleDeduction.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL (Kalan: ${instCount - 1} Taksit / ${(amt - singleDeduction).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL)`
+          ? `Taksit başı düşüm: ${singleDeduction.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL (Kalan: ${instCount - 1} Taksit / ${(amt - singleDeduction).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL). İlk taksit mahsup: ${firstCutDate}`
           : 'Peşin avans. Faturası olmasa da verilir; fatura gelince mahsup edilir.'
       };
       let { error: advErr } = await supabase.from('advance_payments').insert([advRow]);
       if (advErr && /last_applied_month/i.test(advErr.message)) {
         delete advRow.last_applied_month;
+        const retry = await supabase.from('advance_payments').insert([advRow]);
+        advErr = retry.error;
+      }
+      if (advErr && /first_cut_date/i.test(advErr.message || '')) {
+        delete advRow.first_cut_date;
         const retry = await supabase.from('advance_payments').insert([advRow]);
         advErr = retry.error;
       }
@@ -6848,6 +6951,7 @@ export default function App() {
         installmentCount: '2',
         targetAccount: 'bank',
         date: new Date().toISOString().split('T')[0],
+        firstCutDate: nextMonthFirstDay(new Date().toISOString().split('T')[0]),
         note: ''
       });
       loadPortalData();
@@ -6858,13 +6962,15 @@ export default function App() {
 
   const openContractorAdvance = (sub?: any) => {
     const name = sub ? String(sub.company_name || sub.name || '') : '';
+    const todayStr = new Date().toISOString().split('T')[0];
     setSubPaymentFormData({
       subcontractorName: name,
       actionType: 'advance',
       amount: '',
       installmentCount: '2',
       targetAccount: 'bank',
-      date: new Date().toISOString().split('T')[0],
+      date: todayStr,
+      firstCutDate: nextMonthFirstDay(todayStr),
       note: ''
     });
     setIsSubPaymentModalOpen(true);
@@ -6879,6 +6985,7 @@ export default function App() {
     setExpenseFormData({
       category,
       companyName: '',
+      note: '',
       plateNumber: '',
       vehicleCharge: '',
       invoiceNo: '',
@@ -7662,13 +7769,17 @@ export default function App() {
       alert('Lütfen geçerli bir tutar giriniz.');
       return;
     }
+    const company = stripExpensePlateTags(expenseFormData.companyName);
+    const note = stripExpensePlateTags(expenseFormData.note);
+    if (!company && !note) {
+      alert('Firma adı veya açıklama yazın.');
+      return;
+    }
 
     generalExpenseSaveBusy = true;
     try {
-      const desc = stripExpensePlateTags(
-        expenseFormData.companyName
-        || (expenseFormData.category === 'owner_personal' ? 'Şahsi harcama' : 'Genel Şirket Masrafı')
-      );
+      const desc = [company, note].filter(Boolean).join(' - ')
+        || (expenseFormData.category === 'owner_personal' ? 'Şahsi harcama' : 'Genel Şirket Masrafı');
       const invNo = stripExpensePlateTags(expenseFormData.invoiceNo);
       const plateKey = cleanPlateKey(expenseFormData.plateNumber);
       let chargeKind: VehicleChargeKind | '' =
@@ -7698,7 +7809,9 @@ export default function App() {
         issue_date: issueDate,
         due_date: dueDate,
         status: expenseFormData.status,
-        paid_source: expenseFormData.status === 'paid' ? (paidByCard ? 'card' : 'cash') : null
+        paid_source: expenseFormData.status === 'paid' ? (paidByCard ? 'card' : 'cash') : null,
+        supplier_name: company || null,
+        description: note || null
       };
 
       const saveExpense = async (data: any) => {
@@ -7708,22 +7821,38 @@ export default function App() {
         return supabase.from('invoices').insert([data]).select('id').maybeSingle();
       };
 
-      let { data: savedRow, error } = await saveExpense(payload);
+      let writePayload: any = { ...payload };
+      let { data: savedRow, error } = await saveExpense(writePayload);
       if (error && /paid_source/i.test(error.message || '')) {
-        const { paid_source, ...fallback } = payload;
-        const retry = await saveExpense(fallback);
+        const { paid_source, ...fallback } = writePayload;
+        writePayload = fallback;
+        const retry = await saveExpense(writePayload);
+        savedRow = retry.data;
+        error = retry.error;
+      }
+      if (error && /supplier_name/i.test(error.message || '')) {
+        const { supplier_name, ...fallback } = writePayload;
+        writePayload = fallback;
+        const retry = await saveExpense(writePayload);
+        savedRow = retry.data;
+        error = retry.error;
+      }
+      if (error && /description/i.test(error.message || '')) {
+        const { description, ...fallback } = writePayload;
+        writePayload = fallback;
+        const retry = await saveExpense(writePayload);
         savedRow = retry.data;
         error = retry.error;
       }
       if (error && /duplicate|unique/i.test(error.message || '')) {
-        payload.invoice_no = uniquifyExpenseTitle(
+        writePayload.invoice_no = uniquifyExpenseTitle(
           `${fullTitle} · ${Date.now().toString(36)}`,
           dbInvoices,
           issueDate,
           amt,
           editingExpenseId
         );
-        const retry = await saveExpense(payload);
+        const retry = await saveExpense(writePayload);
         savedRow = retry.data;
         error = retry.error;
       }
@@ -7759,7 +7888,7 @@ export default function App() {
       }
       let mahsupNote = '';
       if (!editingExpenseId && savedExpenseId && expenseFormData.category !== 'supplier_advance') {
-        const party = foldPersonName(desc);
+        const party = foldPersonName(company || desc);
         const pool = (dbAdvances || [])
           .filter((a: any) => {
             if (String(a.target_type || '') !== 'supplier') return false;
@@ -7814,6 +7943,7 @@ export default function App() {
       setExpenseFormData({
         category: 'taxes_sgk',
         companyName: '',
+        note: '',
         plateNumber: '',
         vehicleCharge: '',
         invoiceNo: '',
@@ -8021,7 +8151,7 @@ export default function App() {
       setEditingExpenseId(inv.id);
       setExpenseFormData({
         category: inv.category || plan.category || 'rent_utility',
-        companyName: stripExpensePlateTags(inv.invoice_no || item.invoice_no || ''),
+        ...expenseFormParty(inv.invoice_no ? inv : { invoice_no: item.invoice_no }),
         plateNumber: '',
         vehicleCharge: '',
         invoiceNo: '',
@@ -8168,6 +8298,60 @@ export default function App() {
       await loadPortalData();
     } catch (err: any) {
       alert('Müşteri silinemedi: ' + err.message);
+    }
+  };
+
+  const handleDeleteContractorAdvance = async (tx: { advanceId?: any; invoiceId?: any; credit?: number; date?: string; type?: string }) => {
+    if (!canEditMod('sub_accounts') && !canEditMod('subcontractors')) {
+      alert('Bu menüde işlem yetkisi yok.');
+      return;
+    }
+    if (!window.confirm('Bu avans silinsin mi? Cari karttan ve kasadaki çıkışından birlikte kalkar.')) return;
+    try {
+      let invoiceId = tx.invoiceId;
+      let advanceId = tx.advanceId;
+      const amt = cleanNumber(tx.credit);
+      const day = sanitizeDate(tx.date);
+      const sub = selectedSubcontractorForDetail;
+      if (!invoiceId && sub) {
+        const hit = (dbInvoices || []).find((inv: any) => {
+          if (inv.category !== 'subcontractor_advance_paid') return false;
+          const no = String(inv.invoice_no || '');
+          if (!matchesContractor(sub, extractAdvanceContractorName(no))) return false;
+          if (!amountsClose(cleanNumber(inv.total_amount), amt, 0.05)) return false;
+          const d = sanitizeDate(inv.issue_date || inv.created_at);
+          return !day || !d || d === day;
+        });
+        invoiceId = hit?.id;
+      }
+      if (!advanceId && sub) {
+        const hit = (dbAdvances || []).find((adv: any) => {
+          if (adv.target_type && adv.target_type !== 'contractor') return false;
+          if (!matchesContractor(sub, adv.target_name, adv.target_id)) return false;
+          if (!amountsClose(cleanNumber(adv.total_amount), amt, 0.05)) return false;
+          const d = sanitizeDate(adv.issue_date || adv.created_at);
+          return !day || !d || d === day;
+        });
+        advanceId = hit?.id;
+      }
+      if (!invoiceId && !advanceId) {
+        alert('Silinecek avans kaydı bulunamadı.');
+        return;
+      }
+      if (invoiceId) {
+        const { error: invErr } = await supabase.from('invoices').delete().eq('id', invoiceId);
+        if (invErr) throw invErr;
+      }
+      if (advanceId) {
+        const { error: advErr } = await supabase.from('advance_payments').delete().eq('id', advanceId);
+        if (advErr) throw advErr;
+      }
+      alert(invoiceId
+        ? 'Avans silindi. Kasa çıkışı da kalktı.'
+        : 'Avans kaydı silindi. Kasada aynı tutarda çıkış bulunamadı. Kasa listesinden kontrol edin.');
+      await loadPortalData();
+    } catch (err: any) {
+      alert('Avans silinemedi: ' + err.message);
     }
   };
 
@@ -10523,7 +10707,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-4 border-b border-slate-100 gap-4">
               <div>
                 <h3 className="font-bold text-lg text-slate-900">Hakediş Faturaları</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Güncel açık borçlar. Ana ekrandaki ay seçimi bu listeyi daraltmaz. Avans mahsubu verildiği aydaki faturaya yazılır; kalan avans caridedir. Ödeme Banka Talimatı’ndan.</p>
+                <p className="text-xs text-slate-500 mt-0.5">Güncel açık borçlar. Ana ekrandaki ay seçimi bu listeyi daraltmaz. Avans, açık 1 nci ödemeden düşer. 1 nci ödendikten sonra verilen avans kalan 2 nci ödemeden düşer. Ödeme Banka Talimatı’ndan.</p>
               </div>
               {canEditMod('subcontractors') && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -10580,7 +10764,7 @@ export default function App() {
                 <div className="mt-1 text-lg font-black text-rose-800">
                   {contractorPayableNow.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
                 </div>
-                <div className="text-[10px] text-rose-600/80 mt-0.5">Açık 1 nci + 2 nci (ana ekranla aynı)</div>
+                <div className="text-[10px] text-rose-600/80 mt-0.5">Açık 1 nci + 2 nci, avans düşülmüş (ana ekranla aynı)</div>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                 <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Listelenen fatura</div>
@@ -10669,7 +10853,7 @@ export default function App() {
                 </span>
                 {deductedAdvAmt > 0 && (
                   <span className="block text-[10px] text-amber-600 font-normal">
-                    (-{deductedAdvAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ Avans Mahsubu)
+                    (-{deductedAdvAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ avans / mahsup)
                   </span>
                 )}
                           <span className="text-[10px] text-slate-400">{isT1Paid ? 'Ödendi' : formatDateTR(contractorTermPayDate(sanitizeDate(inv.issue_date), 'term1', inv.term1_due_date))}</span>
@@ -10680,7 +10864,7 @@ export default function App() {
             </span>
             {deductedAdvForT2 > 0 && (
               <span className="block text-[10px] text-amber-600 font-normal">
-                (-{deductedAdvForT2.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ Avans Mahsubu)
+                (-{deductedAdvForT2.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺ avans / mahsup)
               </span>
             )}
             <span className="text-[10px] text-slate-400">{isT2Paid ? 'Ödendi' : formatDateTR(contractorTermPayDate(sanitizeDate(inv.issue_date), 'term2', inv.term2_due_date))}</span>
@@ -12585,6 +12769,7 @@ export default function App() {
                     setExpenseFormData({
                       category: 'maintenance',
                       companyName: '',
+                      note: '',
                       plateNumber: '',
                       vehicleCharge: '',
                       invoiceNo: '',
@@ -12731,7 +12916,7 @@ export default function App() {
                         else { setExpenseSortField('invoice_no'); setExpenseSortOrder('asc'); }
                       }}
                     >
-                      Açıklama / Belge {expenseSortField === 'invoice_no' ? (expenseSortOrder === 'asc' ? '↑' : '↓') : '↕'}
+                      Firma / Açıklama {expenseSortField === 'invoice_no' ? (expenseSortOrder === 'asc' ? '↑' : '↓') : '↕'}
                     </th>
                     <th className="py-3 px-4">Tür</th>
                     <th
@@ -12766,7 +12951,22 @@ export default function App() {
                   )}
                   {visibleGeneralExpenses.map((item: any) => (
                     <tr key={item.id} className={`hover:bg-slate-50 transition ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400' : ''}`}>
-                      <td className={`py-3 px-4 font-medium ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400 line-through' : 'text-slate-800'}`}>{item.invoice_no}</td>
+                      <td className={`py-3 px-4 font-medium ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'text-slate-400 line-through' : 'text-slate-800'}`}>
+                        {String(item.supplier_name || '').trim() || String(item.description || '').trim() ? (
+                          <>
+                            <span className="block">{String(item.supplier_name || '').trim() || item.invoice_no}</span>
+                            {String(item.description || '').trim() && (
+                              <span className="block text-[11px] font-normal text-slate-500">{String(item.description).trim()}</span>
+                            )}
+                            {/\[AVANS MAHSUP/i.test(String(item.invoice_no || '')) && (
+                              <span className="block text-[10px] font-normal text-emerald-700">Avans mahsup</span>
+                            )}
+                            {lastExpensePlateTag(item.invoice_no) && (
+                              <span className="block text-[10px] font-normal text-slate-400">{lastExpensePlateTag(item.invoice_no)}</span>
+                            )}
+                          </>
+                        ) : item.invoice_no}
+                      </td>
                       <td className="py-3 px-4 text-slate-500">{expenseCategoryLabel(String(item.category || ''))}</td>
                       <td className={`py-3 px-4 ${item.status === 'paid' && String(item.invoice_no || '').includes('Planlı ödeme') ? 'line-through' : 'text-slate-600'}`}>{formatDateTR(item.category === 'traffic_fines' ? (item.due_date || item.issue_date) : item.issue_date)}</td>
                       <td className="py-3 px-4">
@@ -12800,7 +13000,7 @@ export default function App() {
                               const veh = (dbVehicles || []).find((v: any) => cleanPlateKey(v.plate_number) === tagged);
                               setExpenseFormData({
                                 category: item.category || 'maintenance',
-                                companyName: stripExpensePlateTags(item.invoice_no || ''),
+                                ...expenseFormParty(item),
                                 plateNumber: veh ? String(veh.plate_number || '') : tagged,
                                 vehicleCharge: inferVehicleChargeKind(item) || '',
                                 invoiceNo: '',
@@ -13239,7 +13439,11 @@ export default function App() {
                 <label className="block font-semibold text-slate-700 mb-1">İşlem Türü</label>
                 <select 
                   value={subPaymentFormData.actionType} 
-                  onChange={e => setSubPaymentFormData({ ...subPaymentFormData, actionType: e.target.value })}
+                  onChange={e => setSubPaymentFormData(prev => ({
+                    ...prev,
+                    actionType: e.target.value,
+                    firstCutDate: prev.firstCutDate || nextMonthFirstDay(prev.date)
+                  }))}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white font-medium">
                   <option value="advance">Peşin avans</option>
                   <option value="installment_advance">Taksitli avans</option>
@@ -13262,6 +13466,20 @@ export default function App() {
                 </div>
               )}
 
+              {subPaymentFormData.actionType === 'installment_advance' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">İlk taksit mahsup tarihi</label>
+                  <input
+                    type="date"
+                    value={subPaymentFormData.firstCutDate || ''}
+                    onChange={e => setSubPaymentFormData(prev => ({ ...prev, firstCutDate: e.target.value }))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    required
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">Bu tarihten önceki açık faturalardan taksit düşülmez. İlk taksit, bu tarihten itibaren gelen faturaların 1 nci ödemesinden mahsup edilir.</p>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Tutar (TL)</label>
@@ -13279,7 +13497,7 @@ export default function App() {
                   <input 
                     type="date" 
                     value={subPaymentFormData.date} 
-                    onChange={e => setSubPaymentFormData({ ...subPaymentFormData, date: e.target.value })} 
+                    onChange={e => setSubPaymentFormData(prev => ({ ...prev, date: e.target.value }))} 
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white" 
                   />
                 </div>
@@ -13959,14 +14177,13 @@ export default function App() {
             )}
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Tedarikçi / Firma / Açıklama</label>
+              <label className="block font-semibold text-slate-700 mb-1">Firma adı</label>
               <PortalInput 
                 type="text" 
-                placeholder="Örn: Brisa Lastikçilik / Bakım" 
+                placeholder="Örn: Görkem Şanzıman" 
                 value={expenseFormData.companyName} 
                 onChange={e => setExpenseFormData({ ...expenseFormData, companyName: e.target.value })} 
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg" 
-                required 
               />
               {(() => {
                 const party = foldPersonName(expenseFormData.companyName);
@@ -13981,6 +14198,16 @@ export default function App() {
                   </p>
                 );
               })()}
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Açıklama</label>
+              <PortalInput
+                type="text"
+                placeholder="Örn: Fren balata tamiri"
+                value={expenseFormData.note}
+                onChange={e => setExpenseFormData({ ...expenseFormData, note: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
             </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -16196,6 +16423,13 @@ export default function App() {
                                   await loadPortalData();
                                 } catch (err: any) { alert('Silme hatası: ' + err.message); }
                               }}
+                              className="text-red-500 hover:text-red-700 font-bold px-2 py-1 rounded bg-red-50 hover:bg-red-100 transition">
+                              Sil
+                            </button>
+                          ) : (tx.advanceId || tx.invoiceId) && (canEditMod('sub_accounts') || canEditMod('subcontractors')) ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContractorAdvance(tx)}
                               className="text-red-500 hover:text-red-700 font-bold px-2 py-1 rounded bg-red-50 hover:bg-red-100 transition">
                               Sil
                             </button>
