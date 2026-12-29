@@ -21,6 +21,7 @@ import {
   leftoverInvoiceIdsForReport,
   loadSpecialPlateSettings,
   lockedUsedInvoiceIds,
+  previousYearMonth,
   masrafCategoryLabel,
   monthOverrideKey,
   rentalSnapForPlateMonth,
@@ -191,6 +192,10 @@ export default function SpecialPlateReportPage({
     () => lockedUsedInvoiceIds(savedReports, { plate, yearMonth: ym }),
     [savedReports, plate, ym]
   );
+  const previousLocked = useMemo(
+    () => !!findSpecialPlateReport(savedReports, plate, previousYearMonth(ym))?.locked,
+    [savedReports, plate, ym]
+  );
   const liveExpenses = useMemo(
     () => invoicesForReportMasraf(
       invoices,
@@ -198,17 +203,18 @@ export default function SpecialPlateReportPage({
       ym,
       cleanNumber,
       [...(vehicles || []), ...(fleetVehicles || [])],
-      usedInvoiceIds
+      usedInvoiceIds,
+      previousLocked
     ),
-    [invoices, plate, ym, cleanNumber, vehicles, fleetVehicles, usedInvoiceIds]
+    [invoices, plate, ym, cleanNumber, vehicles, fleetVehicles, usedInvoiceIds, previousLocked]
   );
   const expenses = viewingLocked && savedRow
     ? (savedRow.report.expenseLines || [])
     : liveExpenses;
   const plateReports = useMemo(() => reportsForPlate(savedReports, plate), [savedReports, plate]);
   const leftoverIds = useMemo(
-    () => new Set(leftoverInvoiceIdsForReport(invoices, plate, ym, usedInvoiceIds)),
-    [invoices, plate, ym, usedInvoiceIds]
+    () => new Set(leftoverInvoiceIdsForReport(invoices, plate, ym, usedInvoiceIds, previousLocked)),
+    [invoices, plate, ym, usedInvoiceIds, previousLocked]
   );
 
   const driverCost: DriverCost = useMemo(() => {
@@ -405,7 +411,7 @@ export default function SpecialPlateReportPage({
       expenses,
       dropped: ov.droppedExpenseIds || [],
       lines,
-      leftoverInvoiceIds: leftoverInvoiceIdsForReport(invoices, plate, ym, usedInvoiceIds)
+      leftoverInvoiceIds: leftoverInvoiceIdsForReport(invoices, plate, ym, usedInvoiceIds, previousLocked)
     });
     const conflict = invoiceLockConflict(frozen.usedInvoiceIds, savedReports, plate, ym);
     if (conflict) {
@@ -439,6 +445,22 @@ export default function SpecialPlateReportPage({
     }
   };
 
+  const resetReportView = () => {
+    setHistoryOpen(false);
+    setShown(null);
+    setShownLines([]);
+  };
+
+  const changeMonth = (next: string) => {
+    resetReportView();
+    setYm(next);
+  };
+
+  const changePlate = (next: string) => {
+    resetReportView();
+    setPlate(next);
+  };
+
   const openSavedReport = (row: SpecialPlateReportRow) => {
     setPlate(row.plate);
     setYm(row.year_month);
@@ -447,7 +469,7 @@ export default function SpecialPlateReportPage({
     setShownLines(row.report.lines || []);
   };
 
-  const view = viewingLocked && savedRow ? savedRow.report.draft : draft;
+  const view = viewingLocked && savedRow ? savedRow.report.draft : (shown || draft);
   const displayDriver = viewingLocked && savedRow ? savedRow.report.driver : driverCost.name;
   const formLocked = viewingLocked || !canEdit;
 
@@ -557,11 +579,11 @@ export default function SpecialPlateReportPage({
           <label className="flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700">
             <Calendar className="w-4 h-4 text-[#009fe3]" />
             <span>Ay</span>
-            <input type="month" value={ym} onChange={e => setYm(e.target.value)} className="bg-transparent outline-none font-bold" />
+            <input type="month" value={ym} onChange={e => changeMonth(e.target.value)} className="bg-transparent outline-none font-bold" />
           </label>
           <select
             value={plate}
-            onChange={e => setPlate(e.target.value)}
+            onChange={e => changePlate(e.target.value)}
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold font-mono"
           >
             {settings.plates.map(p => <option key={p} value={p}>{p}</option>)}
@@ -663,9 +685,9 @@ export default function SpecialPlateReportPage({
             </label>
             <div className="col-span-2 rounded-lg bg-white border border-amber-200 px-3 py-2 text-xs text-slate-600">
               Yakıt KDV’siz yemek
-              <b className="block text-sm tabular-nums text-slate-900">{money(draft.fuelIncome)} ₺</b>
+              <b className="block text-sm tabular-nums text-slate-900">{money((viewingLocked ? view : draft).fuelIncome)} ₺</b>
               <span className="text-[10px] text-slate-400">
-                {money(draft.km)} km × %{draft.fuelRate || 0} × {money(draft.fuelUnit)} (oran veya birim değişince yeniden hesaplanır)
+                {money((viewingLocked ? view : draft).km)} km × %{(viewingLocked ? view : draft).fuelRate || 0} × {money((viewingLocked ? view : draft).fuelUnit)} (oran veya birim değişince yeniden hesaplanır)
               </span>
             </div>
             <label className="block text-xs font-semibold text-slate-700">
@@ -838,7 +860,7 @@ export default function SpecialPlateReportPage({
                   className="text-[#009fe3] font-bold"
                   onClick={() => {
                     persist(addSpecialPlate(settings, newPlate));
-                    if (newPlate.trim()) setPlate(newPlate.trim().toUpperCase());
+                    if (newPlate.trim()) changePlate(newPlate.trim().toUpperCase());
                     setNewPlate('');
                   }}
                 >

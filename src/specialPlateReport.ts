@@ -106,6 +106,14 @@ export function expenseMonthAfter(ym: string) {
   return `${d.getFullYear()}-${mm < 10 ? '0' + mm : mm}`;
 }
 
+export function previousYearMonth(ym: string) {
+  const [y, m] = String(ym || '').split('-').map(Number);
+  if (!y || !m) return '';
+  const d = new Date(y, m - 2, 1);
+  const mm = d.getMonth() + 1;
+  return `${d.getFullYear()}-${mm < 10 ? '0' + mm : mm}`;
+}
+
 export function monthOverrideKey(plate: string, ym: string) {
   return `${specialPlateKey(plate)}|${String(ym || '').slice(0, 7)}`;
 }
@@ -377,13 +385,29 @@ function invoiceFitsReportWindow(kind: string, ym: string, reportMonth: string, 
   return ym === expenseYm;
 }
 
-/** Pencere dışında kalan, henüz kilitli rapora yazılmamış plaka faturası. */
-function invoiceIsLeftoverMasraf(kind: string, ym: string, reportMonth: string, expenseYm: string, inv: any) {
+/**
+ * Açıkta kalan fatura.
+ * Bir önceki ayın olağan penceresindeki fatura, o ay kilitlenmeden sonraki rapora yazılmaz.
+ * Önceki ay kilitlendiyse ve fatura o kilide girmediyse sonraki raporda açıkta kalan olur.
+ * Daha eski, hiç kilitlenmemiş faturalar da sonraki rapora eklenir.
+ */
+function invoiceIsLeftoverMasraf(
+  kind: string,
+  ym: string,
+  reportMonth: string,
+  expenseYm: string,
+  inv: any,
+  previousReportLocked: boolean
+) {
   if (!ym || !reportMonth || !expenseYm) return false;
   if (ym > expenseYm) return false;
   if (POLICY_KINDS.has(kind) && !isPaidExpense(inv)) return false;
   if (invoiceFitsReportWindow(kind, ym, reportMonth, expenseYm, inv)) return false;
-  return ym < reportMonth || ym === reportMonth || ym === expenseYm;
+  const prevMonth = previousYearMonth(reportMonth);
+  if (prevMonth && invoiceFitsReportWindow(kind, ym, prevMonth, reportMonth, inv)) {
+    return previousReportLocked;
+  }
+  return ym < reportMonth;
 }
 
 export function invoicesForReportMasraf(
@@ -392,7 +416,8 @@ export function invoicesForReportMasraf(
   reportYm: string,
   cleanNumber: (v: any) => number,
   vehicles: any[] = [],
-  usedInvoiceIds: Iterable<string> = []
+  usedInvoiceIds: Iterable<string> = [],
+  previousReportLocked = false
 ) {
   const reportMonth = String(reportYm || '').slice(0, 7);
   const expenseYm = expenseMonthAfter(reportYm);
@@ -418,7 +443,7 @@ export function invoicesForReportMasraf(
     const kind = classifyPlateMasraf(inv);
     const book = expenseBookDate(inv);
     const ym = book.slice(0, 7);
-    if (!invoiceIsLeftoverMasraf(kind, ym, reportMonth, expenseYm, inv)) return;
+    if (!invoiceIsLeftoverMasraf(kind, ym, reportMonth, expenseYm, inv, previousReportLocked)) return;
     const id = invoiceIdOf(inv, book);
     if (used.has(id) || seen.has(id)) return;
     seen.add(id);
@@ -779,7 +804,8 @@ export function leftoverInvoiceIdsForReport(
   invoices: any[],
   plate: string,
   reportYm: string,
-  usedInvoiceIds: Iterable<string> = []
+  usedInvoiceIds: Iterable<string> = [],
+  previousReportLocked = false
 ) {
   const reportMonth = String(reportYm || '').slice(0, 7);
   const expenseYm = expenseMonthAfter(reportYm);
@@ -791,7 +817,7 @@ export function leftoverInvoiceIdsForReport(
     const kind = classifyPlateMasraf(inv);
     const book = expenseBookDate(inv);
     const ym = book.slice(0, 7);
-    if (!invoiceIsLeftoverMasraf(kind, ym, reportMonth, expenseYm, inv)) return;
+    if (!invoiceIsLeftoverMasraf(kind, ym, reportMonth, expenseYm, inv, previousReportLocked)) return;
     const id = invoiceIdOf(inv, book);
     if (!id || used.has(id) || ids.includes(id)) return;
     ids.push(id);
